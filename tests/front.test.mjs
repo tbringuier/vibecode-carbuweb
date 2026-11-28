@@ -108,6 +108,57 @@ test('hydratation de build/data.json + stations.<hash>.json', { skip: !existsSyn
 });
 
 // ---------------------------------------------------------------------------
+// Visite guidée (premier lancement)
+// ---------------------------------------------------------------------------
+const TOUR = await import('../templates/js/tour.js');
+const { FUELS } = await import('../templates/js/state.js');
+const tourHtml = (fuel = 'Gazole', n = 9663) => {
+  const sl = TOUR.tourSlides(TOUR.samplePrices([], fuel), n);
+  return sl.map((s, i) => TOUR.slideHtml(s, i, sl.length)).join('') + TOUR.dotsHtml(sl);
+};
+
+test('visite guidée : étapes, prix d’exemple, HTML sans style ni gestionnaire inline', () => {
+  const list = [1.7, 1.8, 1.9, 0].map(p => ({ fuels: { Gazole: { p } } }));
+  const ex = TOUR.samplePrices(list, 'Gazole');
+  assert.equal(ex.fuel, 'Gazole');
+  assert.equal(ex.low, 1.76, 'médiane nationale − 4 centimes (prix nuls ignorés)');
+  assert.ok(ex.low < ex.mid && ex.mid < ex.high);
+  assert.equal(TOUR.samplePrices([], 'Kérosène').fuel, 'Gazole', 'carburant inconnu -> premier carburant');
+  assert.equal(TOUR.samplePrices([]).low, 1.71, 'sans données : prix de repli');
+  const slides = TOUR.tourSlides(ex, 9663);
+  assert.equal(slides.length, 9);
+  assert.equal(new Set(slides.map(s => s.key)).size, slides.length, 'clés uniques');
+  for (const s of slides) assert.ok(s.title && s.short && s.text && s.art, `étape ${s.key} complète`);
+  const html = slides.map((s, i) => TOUR.slideHtml(s, i, slides.length)).join('') + TOUR.dotsHtml(slides);
+  assert.doesNotMatch(html, /\sstyle=/, 'aucun style inline');
+  assert.doesNotMatch(html, /\son[a-z]+=/, 'aucun gestionnaire inline');
+  assert.match(nb(html), /de <b>9 663 stations<\/b>/);
+  assert.match(nb(html), /1,760 €/, 'prix au format français');
+  assert.match(html, /aria-label="3 sur 9 : Comparer"/);
+  assert.equal((html.match(/class="tour-dot"/g) || []).length, 9, 'un point par étape');
+  assert.equal((html.match(/class="ob-art[^"]*" aria-hidden="true"/g) || []).length, 9, 'illustrations décoratives masquées aux lecteurs d’écran');
+  assert.doesNotMatch(tourHtml('Gazole', 0), /data-count/, 'sans données : pas de compteur de stations');
+});
+
+test('visite guidée : actions déléguées existantes, classes .ob-* toutes stylées, animations finies', () => {
+  const app = readFileSync(new URL('../templates/app.js', import.meta.url), 'utf8');
+  const html = FUELS.map(f => tourHtml(f)).join('');
+  for (const act of new Set([...html.matchAll(/data-act="([^"]+)"/g)].map(m => m[1]))) {
+    assert.match(app, new RegExp(`'${act}':`), `action ${act} absente de app.js`);
+  }
+  const css = readFileSync(new URL('../templates/css/tour.css', import.meta.url), 'utf8');
+  const used = new Set([...html.matchAll(/class="([^"]+)"/g)].flatMap(m => m[1].split(/\s+/)).filter(c => c.startsWith('ob-')));
+  const styled = new Set([...css.matchAll(/\.(ob-[a-z0-9-]+)/g)].map(m => m[1]));
+  assert.deepEqual([...used].filter(c => !styled.has(c)), [], 'classe sans style');
+  assert.deepEqual([...styled].filter(c => !used.has(c)), [], 'style sans élément');
+  // WCAG 2.2.2 : aucune animation sans fin (toutes s'arrêtent en moins de 5 s, vérifié au navigateur).
+  assert.doesNotMatch(css, /infinite/);
+  assert.match(css, /prefers-reduced-motion: reduce/);
+  const gen = readFileSync(new URL('../pipeline/generate.py', import.meta.url), 'utf8');
+  assert.match(gen, /"trip\.css", "tour\.css", "components\.css"/, 'tour.css dans l’ordre CSS du build');
+});
+
+// ---------------------------------------------------------------------------
 // Trajets et autoroute (réponses IGN et données autoroutes réelles figées dans tests/fixtures)
 // ---------------------------------------------------------------------------
 import { gunzipSync } from 'node:zlib';

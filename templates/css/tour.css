@@ -1,0 +1,1234 @@
+/* tour.css — Visite guidée (premier lancement) : fenêtre en étapes, transitions, illustrations animées (.ob-*).
+   Les animations ne tournent que sur l'étape affichée (.tour-slide.is-active), une seule fois, toutes finies
+   en moins de 5 s (WCAG 2.2.2) et figées sur leur état final (fill-mode both).
+   Mouvement réduit : base.css ramène les durées à ~0 ; ici les délais aussi (état final immédiat).
+   Illustrations dessinées dans un repère 320 × 180 (.ob-stage, 16:9) : les éléments HTML posés par-dessus
+   le SVG utilisent les mêmes coordonnées en pourcentage. .ob-wide (plan, autoroute) étire le décor à toute
+   la largeur (SVG preserveAspectRatio="none", traits non déformés). */
+
+/* Fenêtre : plein écran sur téléphone, carte centrée au-delà */
+
+.tour-bg.dialog-backdrop {
+  align-items: stretch;
+  padding: 0;
+  background: rgb(8 10 14 / .55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+}
+
+.tour-card {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  height: 100%;
+  padding-top: var(--safet);
+  padding-bottom: var(--safeb);
+  background: var(--sf);
+  overflow: hidden;
+  animation: tour-in .42s var(--ease);
+}
+
+@media (min-width: 640px) {
+  .tour-bg.dialog-backdrop {
+    align-items: center;
+    padding: 1.5rem;
+  }
+
+  /* Hauteur fixe : « Suivant » ne bouge pas d'une étape à l'autre. */
+  .tour-card {
+    max-width: 31rem;
+    height: min(41rem, calc(100dvh - 3rem));
+    padding: 0;
+    border: 1px solid var(--bd);
+    border-radius: var(--rx);
+    box-shadow: var(--sh-l);
+  }
+}
+
+@keyframes tour-in {
+  from { opacity: 0; transform: translateY(1rem) scale(.97); }
+}
+
+.tour-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: .75rem;
+  min-height: 3.25rem;
+  padding: .5rem .625rem .25rem 1.25rem;
+}
+
+.tour-title {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: .25rem .5rem;
+  font-size: .8125rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  color: var(--t2);
+}
+
+.tour-count {
+  padding: .0625rem .5rem;
+  border-radius: var(--rr);
+  background: var(--ab);
+  color: var(--ac);
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+/* Étapes superposées dans la même cellule de grille : seule l'étape affichée occupe de la place, les
+   autres (en fondu) sont posées par-dessus et rognées à sa taille (pas de défilement dans le vide). */
+.tour-view {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  align-content: start;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: clamp(.375rem, 3dvh, 2rem) 1.25rem 1rem;
+}
+
+@media (min-width: 640px) {
+  .tour-view {
+    padding-top: .375rem;
+  }
+}
+
+.tour-slide {
+  grid-area: 1 / 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+  opacity: 0;
+  visibility: hidden;
+  transform: translateX(2.5rem);
+  transition: opacity .28s var(--ease), transform .28s var(--ease), visibility 0s linear .28s;
+}
+
+.tour-slide:not(.is-active) {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+}
+
+.tour-slide.is-before {
+  transform: translateX(-2.5rem);
+}
+
+.tour-slide.is-active {
+  opacity: 1;
+  visibility: visible;
+  transform: none;
+  transition: opacity .4s var(--ease) .06s, transform .5s var(--ease), visibility 0s;
+}
+
+.tour-h {
+  font-size: 1.3125rem;
+  font-weight: 800;
+  letter-spacing: -.02em;
+}
+
+.tour-p {
+  margin-top: .375rem;
+  font-size: .9375rem;
+  color: var(--t2);
+}
+
+.tour-p b {
+  color: var(--tx);
+}
+
+.is-active .tour-h {
+  animation: ob-rise .5s var(--ease) .1s both;
+}
+
+.is-active .tour-p {
+  animation: ob-rise .5s var(--ease) .18s both;
+}
+
+/* Dernière étape : carburants, actions, rappel des réglages */
+
+.tour-fuels {
+  margin-top: .875rem;
+}
+
+.tour-fuels .fchips-row {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.tour-cta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
+  margin-top: 1rem;
+}
+
+.tour-cta .btn {
+  flex: 1 1 10rem;
+}
+
+.tour-note {
+  margin-top: .75rem;
+  font-size: .8125rem;
+  color: var(--t2);
+}
+
+.is-active .tour-fuels,
+.is-active .tour-cta,
+.is-active .tour-note {
+  animation: ob-rise .5s var(--ease) .3s both;
+}
+
+/* Pied : points d'étape (l'étape courante est plus large : état lisible sans la couleur) + boutons */
+
+.tour-foot {
+  display: flex;
+  flex-direction: column;
+  gap: .625rem;
+  padding: .625rem 1.25rem 1rem;
+  border-top: 1px solid var(--bl);
+}
+
+.tour-dots {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+}
+
+.tour-dot {
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  border-radius: var(--rr);
+}
+
+.tour-dot::before {
+  content: "";
+  width: .5rem;
+  height: .5rem;
+  border-radius: var(--rr);
+  background: var(--bd-2);
+  transition: width var(--dur-3) var(--ease), background-color var(--dur-2);
+}
+
+.tour-dot:hover::before {
+  background: var(--t3);
+}
+
+.tour-dot.is-done::before {
+  background: color-mix(in oklab, var(--ac) 45%, var(--bd-2));
+}
+
+.tour-dot[aria-current="step"]::before {
+  width: 1.25rem;
+  background: var(--ac);
+}
+
+.tour-nav {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+}
+
+/* .btn (components.css) vient après ce fichier : sélecteurs à deux classes. */
+.btn.tour-next {
+  flex: 1;
+  min-height: 2.875rem;
+  font-size: .9375rem;
+}
+
+.btn.tour-prev {
+  min-height: 2.875rem;
+}
+
+@media (min-width: 640px) {
+  .btn.tour-next {
+    flex: 0 0 auto;
+    min-width: 9.5rem;
+    margin-left: auto;
+  }
+}
+
+/* ---------------------------------------------------------------------------
+   Illustrations
+   --------------------------------------------------------------------------- */
+
+.ob-art {
+  position: relative;
+  display: grid;
+  place-items: center;
+  height: 12rem;
+  overflow: hidden;
+  isolation: isolate;
+  border: 1px solid var(--bd);
+  border-radius: var(--rl);
+  background:
+    radial-gradient(90% 120% at 12% 0%, color-mix(in oklab, var(--ac) 16%, transparent), transparent 60%),
+    radial-gradient(80% 100% at 100% 100%, color-mix(in oklab, var(--gn2) 12%, transparent), transparent 60%),
+    var(--sf-2);
+}
+
+.ob-art-sm {
+  height: 6.5rem;
+}
+
+@media (min-width: 640px) and (min-height: 760px) {
+  .ob-art {
+    height: 13rem;
+  }
+
+  .ob-art-sm {
+    height: 7rem;
+  }
+}
+
+.ob-stage {
+  position: relative;
+  width: min(100%, 21.25rem);
+  aspect-ratio: 16 / 9;
+}
+
+@media (min-width: 640px) and (min-height: 760px) {
+  .ob-stage {
+    width: min(100%, 23rem);
+  }
+}
+
+.ob-stage.ob-wide {
+  width: 100%;
+  height: 100%;
+  aspect-ratio: auto;
+}
+
+.ob-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  overflow: visible;
+}
+
+.ob-wide .ob-svg path,
+.ob-wide .ob-svg polygon {
+  vector-effect: non-scaling-stroke;
+}
+
+/* Animations communes (toutes finies ; l'état final reste affiché) */
+
+@keyframes ob-rise {
+  from { opacity: 0; transform: translateY(.625rem); }
+}
+
+@keyframes ob-fade {
+  from { opacity: 0; }
+}
+
+@keyframes ob-pop {
+  0% { opacity: 0; transform: scale(.3); }
+  65% { opacity: 1; transform: scale(1.1); }
+  100% { opacity: 1; transform: none; }
+}
+
+@keyframes ob-drop {
+  0% { opacity: 0; transform: translateY(-1.5rem); }
+  60% { opacity: 1; transform: translateY(.1875rem); }
+  80% { transform: translateY(-.125rem); }
+  100% { opacity: 1; transform: none; }
+}
+
+@keyframes ob-slide {
+  from { opacity: 0; transform: translateX(2rem); }
+}
+
+@keyframes ob-draw {
+  from { stroke-dashoffset: 1; }
+  to { stroke-dashoffset: 0; }
+}
+
+@keyframes ob-ping {
+  0% { opacity: .6; transform: scale(.4); }
+  100% { opacity: 0; transform: scale(2.6); }
+}
+
+@keyframes ob-blink {
+  50% { opacity: 0; }
+}
+
+@keyframes ob-beat {
+  50% { transform: scale(1.35); }
+}
+
+/* Prix en couleur + texte (classes cheap / mid / dear, comme dans l'appli) */
+
+.ob-bub,
+.ob-pin {
+  position: absolute;
+  font-weight: 800;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  box-shadow: var(--sh-h);
+}
+
+.ob-bub {
+  padding: .1875rem .5625rem;
+  border: 1px solid var(--bd);
+  border-radius: var(--rr);
+  background: var(--sf);
+  font-size: .75rem;
+}
+
+.ob-bub.cheap { border-color: var(--gn2); background: var(--gb); color: var(--gn); }
+.ob-bub.mid { border-color: var(--am2); background: var(--amb); color: var(--am); }
+.ob-bub.dear { border-color: color-mix(in oklab, var(--rd2) 70%, var(--bd)); background: var(--rb); color: var(--rd); }
+
+/* 1. Bienvenue : la pompe apparaît, ondes, prix qui s'envolent, compteur de stations */
+
+.ob-pump {
+  position: absolute;
+  left: 50%;
+  top: 43%;
+  width: 4.75rem;
+  height: 4.75rem;
+  translate: -50% -50%;
+  filter: drop-shadow(0 .625rem 1.125rem rgb(37 99 235 / .35));
+}
+
+.ob-pump-dot {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.ob-ring {
+  position: absolute;
+  left: 50%;
+  top: 43%;
+  width: 5rem;
+  height: 5rem;
+  margin: -2.5rem 0 0 -2.5rem;
+  border: 2px solid var(--ac);
+  border-radius: 50%;
+  opacity: 0;
+}
+
+.ob-bub1 { left: 6%; top: 14%; }
+.ob-bub2 { right: 5%; top: 30%; }
+.ob-bub3 { left: 12%; top: 60%; }
+
+.ob-count {
+  position: absolute;
+  left: 50%;
+  bottom: 3%;
+  translate: -50% 0;
+  font-size: .8125rem;
+  font-weight: 700;
+  color: var(--t2);
+  white-space: nowrap;
+}
+
+.ob-count b {
+  font-size: 1.125rem;
+  font-weight: 800;
+  color: var(--tx);
+  font-variant-numeric: tabular-nums;
+}
+
+.is-active .ob-pump { animation: ob-pop .7s var(--ease) .1s both; }
+.is-active .ob-pump-dot { animation: ob-pop .5s var(--ease) .75s both; }
+.is-active .ob-ring { animation: ob-ping 1.6s ease-out .45s 2 both; }
+.is-active .ob-ring2 { animation-delay: 1.25s; }
+.is-active .ob-bub { animation: ob-bubble .6s var(--ease) .7s both; }
+.is-active .ob-bub2 { animation-delay: .9s; }
+.is-active .ob-bub3 { animation-delay: 1.1s; }
+.is-active .ob-count { animation: ob-rise .5s var(--ease) .4s both; }
+
+@keyframes ob-bubble {
+  from { opacity: 0; transform: translateY(1.25rem) scale(.7); }
+}
+
+/* 2. Autour de vous : saisie d'une ville, position (ondes), pastilles de prix qui tombent sur le plan */
+
+.ob-land { fill: var(--ob-land); }
+.ob-water { fill: color-mix(in oklab, var(--ac) 22%, var(--ob-land)); }
+.ob-park { fill: color-mix(in oklab, var(--gn2) 26%, var(--ob-land)); }
+.ob-casing { fill: none; stroke: var(--bd-2); stroke-width: 11; stroke-linecap: round; }
+.ob-street { fill: none; stroke: var(--ob-road); stroke-width: 8; stroke-linecap: round; }
+
+.ob-sbar {
+  position: absolute;
+  left: 50%;
+  top: 9%;
+  width: min(62%, 15rem);
+  height: 2rem;
+  translate: -50% 0;
+  display: flex;
+  align-items: center;
+  gap: .375rem;
+  padding: 0 .75rem;
+  border: 1px solid var(--bd);
+  border-radius: var(--rr);
+  background: var(--sf);
+  box-shadow: var(--sh-h);
+  font-size: .8125rem;
+  font-weight: 650;
+}
+
+.ob-sbar .icon {
+  color: var(--t3);
+}
+
+.ob-caret {
+  width: 2px;
+  height: 1rem;
+  margin-left: -.25rem;
+  background: var(--ac);
+}
+
+.ob-me {
+  position: absolute;
+  left: 47%;
+  top: 62%;
+  width: .9375rem;
+  height: .9375rem;
+  margin: -.46875rem 0 0 -.46875rem;
+  border: 2px solid #fff;
+  border-radius: 50%;
+  background: var(--ac);
+  box-shadow: 0 0 0 1px var(--ac), var(--sh-h);
+}
+
+.ob-pulse {
+  position: absolute;
+  inset: -.75rem;
+  border: 1.5px solid color-mix(in oklab, var(--ac) 65%, transparent);
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--ac) 16%, transparent);
+  opacity: 0;
+}
+
+.ob-pin {
+  translate: -50% -100%;
+  padding: .125rem .4375rem;
+  border-radius: var(--r);
+  font-size: .6875rem;
+  color: var(--ac-tx);
+}
+
+.ob-pin::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  top: 100%;
+  margin-left: -.3125rem;
+  border: .3125rem solid transparent;
+  border-bottom: 0;
+}
+
+.ob-pin.cheap { background: var(--gn); }
+.ob-pin.cheap::after { border-top-color: var(--gn); }
+.ob-pin.mid { background: var(--am); }
+.ob-pin.mid::after { border-top-color: var(--am); }
+.ob-pin.dear { background: var(--rd); }
+.ob-pin.dear::after { border-top-color: var(--rd); }
+
+.ob-pin1 { left: 24%; top: 56%; }
+.ob-pin2 { left: 67%; top: 52%; }
+.ob-pin3 { left: 87%; top: 82%; }
+.ob-pin4 { left: 32%; top: 90%; }
+
+.is-active .ob-type > span { animation: ob-fade .05s steps(1) both; }
+.is-active .ob-type > span:nth-child(1) { animation-delay: .3s; }
+.is-active .ob-type > span:nth-child(2) { animation-delay: .42s; }
+.is-active .ob-type > span:nth-child(3) { animation-delay: .54s; }
+.is-active .ob-type > span:nth-child(4) { animation-delay: .66s; }
+.is-active .ob-caret { animation: ob-blink .5s steps(1) .2s 5 both; }
+.is-active .ob-me { animation: ob-pop .5s var(--ease) .9s both; }
+.is-active .ob-pulse { animation: ob-ping 1.4s ease-out 1.2s 2 both; }
+.is-active .ob-pulse2 { animation-delay: 1.9s; }
+.is-active .ob-pin { animation: ob-drop .55s var(--ease) 1.4s both; }
+.is-active .ob-pin2 { animation-delay: 1.58s; }
+.is-active .ob-pin3 { animation-delay: 1.76s; }
+.is-active .ob-pin4 { animation-delay: 1.94s; }
+
+/* 3. Comparer : lignes de liste qui arrivent, écarts écrits, le moins cher mis en avant */
+
+.ob-list {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: .375rem;
+}
+
+.ob-row {
+  display: flex;
+  align-items: center;
+  gap: .5rem;
+  padding: .375rem .5rem;
+  border: 1px solid var(--bd);
+  border-radius: var(--rl);
+  background: var(--sf);
+  box-shadow: var(--sh);
+}
+
+.ob-rk {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 1.375rem;
+  height: 1.375rem;
+  border-radius: 50%;
+  background: var(--bl);
+  color: var(--t2);
+  font-size: .6875rem;
+  font-weight: 800;
+}
+
+.ob-row1 .ob-rk {
+  background: var(--gb);
+  color: var(--gn);
+}
+
+.ob-ri {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  line-height: 1.25;
+}
+
+.ob-ri b {
+  font-size: .8125rem;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ob-ri small {
+  font-size: .6875rem;
+  color: var(--t2);
+  white-space: nowrap;
+}
+
+.ob-ri .fresh {
+  margin: 0 0 0 .25rem;
+}
+
+.ob-stage .ptag {
+  min-width: 3.875rem;
+  padding: .1875rem .375rem;
+}
+
+.ob-stage .ptag-v {
+  font-size: .8125rem;
+}
+
+.ob-stage .ptag-f {
+  font-size: .625rem;
+}
+
+.ob-gap {
+  flex-shrink: 0;
+  width: 4.25rem;
+  font-size: .6875rem;
+  font-weight: 800;
+  line-height: 1.2;
+  color: var(--t2);
+  text-align: right;
+}
+
+.ob-gap.ok {
+  color: var(--gn);
+}
+
+@keyframes ob-glow {
+  50% { box-shadow: 0 0 0 .25rem color-mix(in oklab, var(--gn2) 35%, transparent), var(--sh); }
+}
+
+.is-active .ob-row { animation: ob-slide .5s var(--ease) .15s both; }
+.is-active .ob-row2 { animation-delay: .3s; }
+.is-active .ob-row3 { animation-delay: .45s; }
+.is-active .ob-list .ob-row1 { animation: ob-slide .5s var(--ease) .15s both, ob-glow .9s ease-in-out 1.6s 2; }
+.is-active .ob-gap { animation: ob-fade .4s ease .95s both; }
+.is-active .ob-row2 .ob-gap { animation-delay: 1.1s; }
+.is-active .ob-row3 .ob-gap { animation-delay: 1.25s; }
+
+/* 4. Trajet : l'itinéraire se dessine, les stations apparaissent au passage, la meilleure bat */
+
+.ob-route-bg {
+  fill: none;
+  stroke: color-mix(in oklab, var(--ac) 18%, transparent);
+  stroke-width: 11;
+  stroke-linecap: round;
+}
+
+.ob-route {
+  fill: none;
+  stroke: var(--ac);
+  stroke-width: 4.5;
+  stroke-linecap: round;
+  stroke-dasharray: 1;
+}
+
+.ob-st {
+  fill: var(--sf);
+  stroke: var(--t3);
+  stroke-width: 2.5;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.ob-st.best {
+  fill: var(--gn2);
+  stroke: var(--sf);
+  stroke-width: 3;
+}
+
+.ob-end {
+  position: absolute;
+  display: grid;
+  place-items: center;
+  width: 1.5rem;
+  height: 1.5rem;
+  translate: -50% -50%;
+  border: 2px solid var(--sf);
+  border-radius: 50%;
+  background: var(--tx);
+  color: var(--bg);
+  font-size: .75rem;
+  font-weight: 800;
+  box-shadow: var(--sh-h);
+}
+
+.ob-end-a { left: 10.6%; top: 82.2%; }
+.ob-end-b { left: 90%; top: 20%; background: var(--ac); color: var(--ac-tx); }
+
+.ob-best {
+  position: absolute;
+  left: 3%;
+  top: 6%;
+  display: flex;
+  flex-direction: column;
+  padding: .375rem .625rem;
+  border: 1px solid var(--gn2);
+  border-radius: var(--rl);
+  background: var(--sf);
+  box-shadow: var(--sh-h);
+  font-size: .6875rem;
+  line-height: 1.35;
+  color: var(--t2);
+  white-space: nowrap;
+}
+
+.ob-best b {
+  display: flex;
+  align-items: center;
+  gap: .25rem;
+  font-size: .75rem;
+  color: var(--gn);
+}
+
+.is-active .ob-route { animation: ob-draw 1.6s ease-in-out .3s both; }
+.is-active .ob-end-a { animation: ob-pop .45s var(--ease) .1s both; }
+.is-active .ob-end-b { animation: ob-pop .45s var(--ease) 1.8s both; }
+.is-active .ob-st { animation: ob-pop .45s var(--ease) .55s both; }
+.is-active .ob-st2 { animation-delay: .8s; }
+.is-active .ob-st4 { animation-delay: 1.3s; }
+.is-active .ob-st5 { animation-delay: 1.55s; }
+.is-active .ob-st.best { animation: ob-pop .45s var(--ease) 1.05s both, ob-beat .8s ease-in-out 2.1s 2; }
+.is-active .ob-best { animation: ob-rise .5s var(--ease) 2.2s both; }
+
+/* 5. Autoroute : la route défile, panneaux qui approchent, verdict chiffré */
+
+.ob-grass { fill: color-mix(in oklab, var(--gn2) 16%, var(--ob-land)); }
+.ob-asph { fill: var(--ob-asphalt); }
+.ob-edge { fill: none; stroke: #fff; stroke-width: 2.5; opacity: .85; }
+.ob-lane { fill: none; stroke: #fff; stroke-width: 2.5; stroke-dasharray: 12 14; opacity: .9; }
+
+@keyframes ob-roll {
+  to { stroke-dashoffset: -26; }
+}
+
+.ob-dir {
+  position: absolute;
+  left: 3%;
+  top: 7%;
+  display: inline-flex;
+  align-items: center;
+  gap: .3125rem;
+  padding: .1875rem .5rem;
+  border-radius: var(--rr);
+  background: var(--sf);
+  box-shadow: var(--sh);
+  font-size: .6875rem;
+  font-weight: 800;
+}
+
+.ob-dir .icon {
+  color: var(--ac);
+}
+
+.ob-panel {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  padding: .25rem .5rem;
+  border: 2px solid #fff;
+  border-radius: .375rem;
+  background: #1f4fbf;
+  color: #fff;
+  font-size: .6875rem;
+  font-weight: 700;
+  line-height: 1.25;
+  white-space: nowrap;
+  box-shadow: var(--sh-h);
+  font-variant-numeric: tabular-nums;
+}
+
+.ob-panel b {
+  font-size: .75rem;
+}
+
+.ob-panel1 { right: 3%; top: 8%; }
+.ob-panel2 { right: 6%; top: 42%; }
+
+.ob-car {
+  position: absolute;
+  left: 71%;
+  top: 70%;
+  width: 2.5rem;
+  height: 1.75rem;
+  translate: -50% 0;
+  border-radius: .625rem .625rem .4375rem .4375rem;
+  background: var(--ac);
+  box-shadow: 0 .375rem .625rem rgb(0 0 0 / .3);
+}
+
+.ob-car::before {
+  content: "";
+  position: absolute;
+  left: .375rem;
+  right: .375rem;
+  top: .25rem;
+  height: .5rem;
+  border-radius: .25rem .25rem .125rem .125rem;
+  background: rgb(255 255 255 / .6);
+}
+
+.ob-car::after {
+  content: "";
+  position: absolute;
+  left: .25rem;
+  right: .25rem;
+  bottom: .3125rem;
+  height: .25rem;
+  border-left: .5rem solid #ef4444;
+  border-right: .5rem solid #ef4444;
+}
+
+.ob-verdict {
+  position: absolute;
+  left: 3%;
+  bottom: 5%;
+  display: flex;
+  flex-direction: column;
+  padding: .3125rem .625rem;
+  border: 1px solid var(--gn2);
+  border-radius: var(--rl);
+  background: var(--sf);
+  box-shadow: var(--sh-h);
+  font-size: .6875rem;
+  line-height: 1.35;
+  color: var(--t2);
+  white-space: nowrap;
+}
+
+.ob-verdict b {
+  font-size: .8125rem;
+  color: var(--gn);
+}
+
+@keyframes ob-approach {
+  from { opacity: 0; transform: translate(-4rem, 1rem) scale(.3); }
+}
+
+@keyframes ob-sway {
+  25% { transform: translateX(-.1875rem); }
+  75% { transform: translateX(.1875rem); }
+}
+
+.is-active .ob-lane { animation: ob-roll .45s linear 7 both; }
+.is-active .ob-dir { animation: ob-rise .5s var(--ease) .1s both; }
+.is-active .ob-panel { animation: ob-approach .9s var(--ease) .4s both; }
+.is-active .ob-panel2 { animation-delay: 1.1s; }
+.is-active .ob-car { animation: ob-sway 1.2s ease-in-out .2s 2 both; }
+.is-active .ob-verdict { animation: ob-rise .5s var(--ease) 2.1s both; }
+
+/* 6. Y aller : le bouton est touché, les applications de navigation apparaissent */
+
+.ob-go {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: .875rem;
+}
+
+.ob-gcard {
+  display: flex;
+  align-items: center;
+  gap: .625rem;
+  width: 94%;
+  padding: .625rem .75rem;
+  border: 1px solid var(--bd);
+  border-radius: var(--rl);
+  background: var(--sf);
+  box-shadow: var(--sh-h);
+}
+
+.ob-gbtn {
+  position: relative;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: .3125rem;
+  padding: .4375rem .75rem;
+  border-radius: var(--r);
+  background: var(--ac);
+  color: var(--ac-tx);
+  font-size: .8125rem;
+  font-weight: 700;
+}
+
+.ob-tap {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 2.75rem;
+  height: 2.75rem;
+  margin: -1.375rem 0 0 -1.375rem;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--ac) 45%, transparent);
+  opacity: 0;
+}
+
+.ob-apps {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: .375rem;
+}
+
+.ob-app {
+  display: inline-flex;
+  align-items: center;
+  gap: .25rem;
+  padding: .3125rem .625rem;
+  border: 1px solid var(--bd);
+  border-radius: var(--rr);
+  background: var(--sf);
+  box-shadow: var(--sh);
+  font-size: .75rem;
+  font-weight: 700;
+}
+
+.ob-app .icon {
+  color: var(--ac);
+}
+
+@keyframes ob-press {
+  50% { transform: scale(.9); }
+}
+
+.is-active .ob-gcard { animation: ob-rise .5s var(--ease) .1s both; }
+.is-active .ob-gbtn { animation: ob-press .3s ease .85s both; }
+.is-active .ob-tap { animation: ob-ping .8s ease-out .9s both; }
+.is-active .ob-app { animation: ob-pop .5s var(--ease) 1.25s both; }
+.is-active .ob-app2 { animation-delay: 1.4s; }
+.is-active .ob-app3 { animation-delay: 1.55s; }
+
+/* 7. Historique : la courbe des prix se dessine depuis 2007, moyenne du département, tendance */
+
+.ob-hist { --ob-fc: var(--fuel-gazole); }
+.ob-f-gazole { --ob-fc: var(--fuel-gazole); }
+.ob-f-sp95 { --ob-fc: var(--fuel-sp95); }
+.ob-f-e10 { --ob-fc: var(--fuel-e10); }
+.ob-f-sp98 { --ob-fc: var(--fuel-sp98); }
+.ob-f-e85 { --ob-fc: var(--fuel-e85); }
+.ob-f-gplc { --ob-fc: var(--fuel-gplc); }
+
+.ob-grid { fill: none; stroke: var(--bd); stroke-width: 1; }
+.ob-avg { fill: none; stroke: var(--ob-fc); stroke-width: 1.5; stroke-dasharray: 4 4; opacity: .55; }
+
+.ob-line {
+  fill: none;
+  stroke: var(--ob-fc);
+  stroke-width: 2.75;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+}
+
+.ob-dot-end {
+  fill: var(--ob-fc);
+  stroke: var(--sf);
+  stroke-width: 2;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.ob-years text {
+  fill: var(--t3);
+  font-size: 10px;
+  font-weight: 600;
+  text-anchor: middle;
+}
+
+.ob-legend {
+  position: absolute;
+  left: 9%;
+  top: 2%;
+  display: flex;
+  align-items: center;
+  gap: .3125rem;
+  font-size: .625rem;
+  font-weight: 700;
+  color: var(--t2);
+  white-space: nowrap;
+}
+
+.ob-lg-l,
+.ob-lg-d {
+  width: 1rem;
+  border-top: 2.5px solid var(--ob-fc);
+}
+
+.ob-lg-d {
+  margin-left: .25rem;
+  border-top-style: dashed;
+  border-top-width: 1.5px;
+}
+
+.ob-trend {
+  position: absolute;
+  right: 2%;
+  bottom: 22%;
+  padding: .1875rem .5rem;
+  border: 1px solid var(--gn2);
+  border-radius: var(--rr);
+  background: var(--gb);
+  color: var(--gn);
+  font-size: .6875rem;
+  font-weight: 800;
+  white-space: nowrap;
+  box-shadow: var(--sh);
+}
+
+.is-active .ob-line { animation: ob-draw 2.2s ease-in-out .2s both; }
+.is-active .ob-avg { animation: ob-fade .8s ease 1.9s both; }
+.is-active .ob-dot-end { animation: ob-pop .45s var(--ease) 2.3s both; }
+.is-active .ob-legend { animation: ob-fade .5s ease .2s both; }
+.is-active .ob-trend { animation: ob-rise .5s var(--ease) 2.6s both; }
+
+/* 8. Favoris : l'étoile se remplit et éclate, le favori et le véhicule arrivent, la jauge du plein monte */
+
+.ob-star {
+  position: absolute;
+  left: 19%;
+  top: 50%;
+  width: 4.25rem;
+  height: 4.25rem;
+  translate: -50% -50%;
+}
+
+.ob-star svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.ob-star-o { color: var(--t3); }
+.ob-star-f { color: var(--star); filter: drop-shadow(0 .25rem .5rem color-mix(in oklab, var(--star) 45%, transparent)); }
+
+.ob-spark {
+  position: absolute;
+  left: 19%;
+  top: 50%;
+  width: .4375rem;
+  height: .4375rem;
+  margin: -.21875rem 0 0 -.21875rem;
+  border-radius: 50%;
+  background: var(--star);
+  opacity: 0;
+}
+
+.ob-sp1 { translate: 0 -3rem; }
+.ob-sp2 { translate: 2.6rem -1.5rem; }
+.ob-sp3 { translate: 2.6rem 1.5rem; }
+.ob-sp4 { translate: 0 3rem; }
+.ob-sp5 { translate: -2.6rem 1.5rem; }
+.ob-sp6 { translate: -2.6rem -1.5rem; }
+
+@keyframes ob-burst {
+  0% { opacity: 0; translate: 0 0; }
+  15% { opacity: 1; }
+  100% { opacity: 0; }
+}
+
+.ob-fcard {
+  position: absolute;
+  right: 2%;
+  top: 8%;
+  width: 60%;
+}
+
+.ob-fstar {
+  flex-shrink: 0;
+  color: var(--star);
+}
+
+.ob-veh {
+  position: absolute;
+  right: 2%;
+  bottom: 6%;
+  width: 60%;
+  display: flex;
+  flex-direction: column;
+  gap: .3125rem;
+  padding: .5rem .625rem;
+  border: 1px solid var(--bd);
+  border-radius: var(--rl);
+  background: var(--sf);
+  box-shadow: var(--sh);
+}
+
+.ob-vchip {
+  align-self: flex-start;
+  padding: .125rem .5rem;
+  border-radius: var(--rr);
+  background: var(--ac);
+  color: var(--ac-tx);
+  font-size: .6875rem;
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.ob-full {
+  font-size: .75rem;
+  color: var(--t2);
+  white-space: nowrap;
+}
+
+.ob-full b {
+  color: var(--tx);
+  font-variant-numeric: tabular-nums;
+}
+
+.ob-gauge {
+  height: .375rem;
+  overflow: hidden;
+  border-radius: var(--rr);
+  background: var(--bl);
+}
+
+.ob-gauge-i {
+  display: block;
+  height: 100%;
+  border-radius: var(--rr);
+  background: linear-gradient(90deg, var(--gn2), var(--ac));
+  transform-origin: left center;
+}
+
+@keyframes ob-out {
+  to { opacity: 0; }
+}
+
+@keyframes ob-fill {
+  from { transform: scaleX(0); }
+}
+
+.is-active .ob-star-o { animation: ob-pop .5s var(--ease) .1s both, ob-out .25s ease .85s forwards; }
+.is-active .ob-star-f { animation: ob-pop .55s var(--ease) .7s both; }
+.is-active .ob-spark { animation: ob-burst .7s ease-out .85s both; }
+.is-active .ob-fcard { animation: ob-slide .5s var(--ease) 1.2s both; }
+.is-active .ob-veh { animation: ob-slide .5s var(--ease) 1.55s both; }
+.is-active .ob-gauge-i { animation: ob-fill 1.1s var(--ease) 2s both; }
+
+/* 9. À vous : bouclier, coche, « 0 compte · 0 cookie · 0 traceur » */
+
+.ob-ready {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 1rem;
+}
+
+.ob-shield {
+  flex-shrink: 0;
+  width: 3.5rem;
+  height: 3.5rem;
+}
+
+.ob-sh {
+  fill: var(--ab);
+  stroke: var(--ac);
+  stroke-width: 1.5;
+  stroke-linejoin: round;
+}
+
+.ob-check {
+  fill: none;
+  stroke: var(--gn2);
+  stroke-width: 2.2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-dasharray: 1;
+}
+
+.ob-zeros {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .25rem;
+}
+
+.ob-z {
+  padding: .0625rem .5rem;
+  border-radius: var(--rr);
+  background: var(--gb);
+  color: var(--gn);
+  font-size: .75rem;
+  font-weight: 800;
+}
+
+.ob-z::before {
+  content: "✓ ";
+}
+
+.is-active .ob-shield { animation: ob-pop .55s var(--ease) .1s both; }
+.is-active .ob-check { animation: ob-draw .5s ease-out .6s both; }
+.is-active .ob-z { animation: ob-slide .45s var(--ease) .8s both; }
+.is-active .ob-z2 { animation-delay: .95s; }
+.is-active .ob-z3 { animation-delay: 1.1s; }
+
+/* Mouvement réduit : aucun délai, aucune translation entre étapes (base.css annule déjà les durées). */
+@media (prefers-reduced-motion: reduce) {
+  .tour-card *,
+  .tour-card *::before,
+  .tour-card *::after {
+    animation-delay: 0s !important;
+    transition-delay: 0s !important;
+  }
+
+  .tour-slide,
+  .tour-slide.is-before {
+    transform: none;
+  }
+}

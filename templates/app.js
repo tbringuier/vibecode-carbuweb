@@ -40,8 +40,17 @@ function renderHome(tab) {
 registerViews({ home: renderHome, station: renderStation, near: renderNear, zone: renderZone, tripform: renderTripForm, trip: renderTrip, hwform: renderHighwayForm, highway: renderHighway });
 onScreenChange(() => { closeAllDialogs(); leaveTrip(); });
 
-// Filtres carburants / véhicule : la vue courante est redessinée (défilement conservé).
-onFiltersChange(() => rerender());
+// Visite guidée : module chargé à la demande (premier lancement, encart de l'accueil, Réglages, pied de page).
+let tour = null;
+const withTour = fn => import('./js/tour.js').then(m => { tour = m; fn(m); }).catch(e => console.warn('tour', e));
+const onSearchTab = () => state.route?.view === 'home' && state.route.tab === 'recherche';
+// Premier lancement sur l'accueil seulement : pas sur un lien profond ouvert depuis l'extérieur, ni pour
+// un habitué qui a déjà des favoris, véhicules ou récents (l'encart de l'accueil lui propose la visite).
+const firstLaunch = () => !prefs.welcomed && onSearchTab() && !prefs.favs.length && !prefs.vehicles.length && !prefs.recent.length;
+
+// Filtres carburants / véhicule : la vue courante est redessinée (défilement conservé), ainsi que les
+// puces de la dernière étape de la visite guidée si elle est ouverte.
+onFiltersChange(() => { rerender(); tour?.syncTour(); });
 onVehiclesChange(() => rerender());
 
 // ---------------------------------------------------------------------------
@@ -100,7 +109,14 @@ const CLICK = {
   'reset': () => resetAll(),
   'refresh': () => refreshData({ manual: true }),
   'reload': () => location.reload(),
-  'welcome-ok': () => { setWelcomed(); $('onboard').classList.add('hidden'); $('sinput').focus(); }
+  'welcome-ok': () => { setWelcomed(); $('onboard').classList.add('hidden'); $('sinput').focus(); },
+  'tour': () => { closeAllDialogs(); withTour(m => m.openTour()); },
+  'tour-next': () => tour?.tourStep(1),
+  'tour-prev': () => tour?.tourStep(-1),
+  'tour-go': el => tour?.tourShow(+d(el).i),
+  'tour-close': () => tour?.closeTour(),
+  'tour-locate': () => { tour?.closeTour(); if (!onSearchTab()) go('#'); locateMe(); },
+  'tour-search': () => { tour?.closeTour(); if (!onSearchTab()) go('#'); $('sinput').focus(); }
 };
 const CHANGE = {
   'sort': el => { state.sortFuel = el.value; state.listLimit = 0; if (state.route?.view === 'near') rerenderNearList(); else rerender(); },
@@ -146,7 +162,14 @@ document.addEventListener('click', e => {
   if (!el.matches('a[href]:not([href^="#"])')) e.preventDefault();
   fn(el, e);
 });
-function closeAllDialogs() { while (topDialog()) { if (topDialog() === 'settings-modal') closeSettings(); else closeDialog(); } }
+// Ferme la fenêtre du dessus avec sa propre fonction (réglages : formulaire véhicule ; visite : marquée vue).
+function closeTop() {
+  const id = topDialog();
+  if (id === 'settings-modal') closeSettings();
+  else if (id === 'tour' && tour) tour.closeTour();
+  else closeDialog();
+}
+function closeAllDialogs() { while (topDialog()) closeTop(); }
 document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); CHANGE[el?.dataset.change]?.(el); });
 // Survol délégué, réservé aux pointeurs qui survolent vraiment (pas d'effet fantôme au toucher).
 const canHover = matchMedia('(hover: hover) and (pointer: fine)');
@@ -160,14 +183,22 @@ document.addEventListener('mouseover', e => {
   if (el) HOVER[el.dataset.hover]?.(el, true);
 });
 document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); INPUT[el?.dataset.input]?.(el); });
-// Fermer une fenêtre en touchant le fond.
+// Fermer une fenêtre en touchant le fond (appui commencé sur le fond : un glissé depuis la fenêtre ne ferme rien).
+let pressOnBackdrop = false;
+document.addEventListener('pointerdown', e => { pressOnBackdrop = !!e.target.classList?.contains('dialog-backdrop'); });
 document.addEventListener('click', e => {
-  if (!e.target.classList?.contains('dialog-backdrop')) return;
-  if (topDialog() === 'settings-modal') closeSettings(); else closeDialog();
+  if (!pressOnBackdrop || !e.target.classList?.contains('dialog-backdrop')) return;
+  closeTop();
 });
 
 document.addEventListener('keydown', e => {
-  if (e.key === 'Escape' && topDialog()) { if (topDialog() === 'settings-modal') closeSettings(); else closeDialog(); return; }
+  if (e.key === 'Escape' && topDialog()) { closeTop(); return; }
+  // Visite guidée : flèches gauche / droite = étape précédente / suivante.
+  if (topDialog() === 'tour' && (e.key === 'ArrowRight' || e.key === 'ArrowLeft') && !e.target.closest?.('input, select, textarea')) {
+    e.preventDefault();
+    tour?.tourStep(e.key === 'ArrowRight' ? 1 : -1);
+    return;
+  }
   trapFocus(e);
   // Réordonner un favori au clavier : flèches haut/bas sur la poignée.
   if ((e.key === 'ArrowUp' || e.key === 'ArrowDown') && e.target.matches?.('#fav-list .fav-h')) {
@@ -175,7 +206,7 @@ document.addEventListener('keydown', e => {
     moveFav(+e.target.closest('[data-di]').dataset.di, e.key === 'ArrowUp' ? -1 : 1);
   }
   // « / » place le curseur dans la recherche (bureau).
-  if (e.key === '/' && !e.target.closest('input, textarea, select') && state.route?.view === 'home' && state.route.tab === 'recherche') { e.preventDefault(); $('sinput').focus(); }
+  if (e.key === '/' && !topDialog() && !e.target.closest('input, textarea, select') && onSearchTab()) { e.preventDefault(); $('sinput').focus(); }
 });
 $('sinput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(state.searchT); doSearch(); } });
 // Saisie d'un trajet : Entrée retient la première suggestion.
@@ -202,6 +233,7 @@ initRouter();
   $('loading').classList.add('hidden');
   syncFooter();
   render();
+  if (firstLaunch()) withTour(m => m.openTour());
   primeGeo();
   scheduleRefresh();
   // Anciennes versions : un service worker de cache a existé, s'assurer qu'il a disparu.

@@ -10,6 +10,8 @@ Comparateur de prix carburants en France. Site statique regenere par CI (cron `*
 
 **Trajets et autoroute** : « Sur mon trajet » (A → B) et « Sur l'autoroute » (detection GPS ou choix manuel, sens en points cardinaux) classent les stations par cout reel du plein (prix × litres + carburant du detour + peage en plus). Itineraires et vrais detours : IGN Geoplateforme (navigateur, sans cle) ; sorties, gares et tarifs de peage, terminus des autoroutes : `build/roads.<hash>.json` (pipeline, charge a la demande).
 
+**Premier lancement** : visite guidee animee (9 etapes : recherche, comparaison, trajet, autoroute, « Y aller », historique, favoris et vehicule, choix des carburants), relancable depuis Reglages et le pied de page.
+
 **Objectifs produit** : interface evidente pour n'importe qui (libelles en clair, pas de jargon, etat visible sans couleur seule), economie de donnees mobiles, aucun traceur ni cookie, **chaque source de donnees a un repli** (sa panne ne degrade que la fonctionnalite qui en depend ; etat visible dans Reglages > Sources de donnees).
 
 ---
@@ -48,13 +50,14 @@ Comparateur de prix carburants en France. Site statique regenere par CI (cron `*
 | Modifier les appels IGN (itineraire, WFS) | `templates/js/ign.js` (file d'attente, moteurs de secours) |
 | Modifier la detection GPS (3 positions, boussole, chaussee, terminus) | `templates/js/gps.js` |
 | Ajouter / modifier une source de donnees | build : `pipeline/sources.py` (`CATALOG` + `record()`), repli obligatoire ; navigateur : `templates/js/sources.js` (`LIVE` + `markLive()`) |
+| Modifier la visite guidee du premier lancement (etapes, textes, illustrations animees, declenchement) | `templates/js/tour.js` (`tourSlides()`, ouverture / navigation) + `templates/css/tour.css` (classes `.ob-*`, animations) + coquille `#tour` et encart `#onboard` dans `templates/index.html` + actions `tour*` / `firstLaunch()` dans `app.js` + tests « visite guidee » de `tests/front.test.mjs` |
 | Modifier les parametres trajet (detour max, horizon, litres, consommation, classe, peage saisi) | `templates/js/state.js` (`prefs.trip`, `tripParams()`) + `templates/index.html` (section `#m-trip`) + `settings.js` (`onTripPref`) |
 
 **Modules JS — responsabilites :**
 
 | Module | Role |
 |--------|------|
-| `app.js` | Point d'entree : demarrage, tables d'actions (delegation d'evenements), vue d'accueil (+ bandeau autoroute), fenetres (Echap, fond), raccourcis clavier (Entree dans la saisie d'un trajet), rafraichissement au retour, `leaveTrip()` a chaque changement d'ecran |
+| `app.js` | Point d'entree : demarrage, tables d'actions (delegation d'evenements), vue d'accueil (+ bandeau autoroute, invitation `#onboard`), fenetres (`closeTop()` : Echap, fond, changement d'ecran), raccourcis clavier (Entree dans la saisie d'un trajet, fleches dans la visite guidee), rafraichissement au retour, `leaveTrip()` a chaque changement d'ecran, visite guidee au premier lancement (`firstLaunch()`, `import()` a la demande de `tour.js`) |
 | `state.js` | Constantes, preferences persistees (lecture validee, ecriture tolerante aux erreurs, sauvegarde/restauration), etat d'execution |
 | `data.js` | Chargement econome (`data.json` + `stations.<hash>.json`, requetes conditionnelles), hydratation, index derives (recherche, codes postaux, zones), statistiques par zone |
 | `helpers.js` | `E()`, `norm()`, formats FR (prix, centimes, km, dates relatives), `hav()`, `titleCase()`, `toast()` (avec action « Annuler »), icones SVG |
@@ -69,7 +72,7 @@ Comparateur de prix carburants en France. Site statique regenere par CI (cron `*
 | `favorites.js` | Favoris lieux + stations (avec « Y aller »), reordonnancement (glisser ou fleches), suppression annulable |
 | `vehicles.js` | Profils vehicules (CRUD) dans les reglages : carburants, reservoir, consommation, classe de peage |
 | `settings.js` | Reglages : trajets et autoroute (`onTripPref`), application de navigation, theme, fond de carte, economie de donnees, sauvegarde/restauration/effacement, rafraichissement des prix, sources de donnees, pied de page |
-| `dialog.js` | Fenetres modales : ouverture/fermeture, pile, focus piege, retour du focus |
+| `dialog.js` | Fenetres modales : ouverture/fermeture, pile, focus piege (parties `inert` exclues), retour du focus (element encore visible, sinon `#mc`) |
 | `directions.js` | « Y aller » omnicanal : Waze / Google Maps / Apple Plans partout, geo: sur Android, choix memorise, fenetre de choix |
 | `prices.js` | Voisinage (cache), rang local, classe de prix, meilleur prix, plein estime, `ptag()` |
 | `history.js` | Historique : une courbe par carburant choisi (station + moyenne du departement en pointilles), evolution par zone (Explorer), tableaux de synthese, tendance 7 j |
@@ -83,6 +86,7 @@ Comparateur de prix carburants en France. Site statique regenere par CI (cron `*
 | `trip.js` | Analyse d'un trajet (sans DOM) : stations du couloir (`aire` / `exit` / `route`, `opposite`, `dropped` avec raison), sorties de la chaussee suivie, estimation puis vrai detour (`applyReal`, reference = trajet direct meme moteur), peage en plus, cout reel, classement, stations considerees, plan de couverture (`realPlan`), representants pour la carte |
 | `gps.js` | 3 positions -> vitesse et cap ; boussole a l'arret ; chaussee sous la position ; terminus vise ; suivi en direct |
 | `tripview.js` | Ecrans `#t` (saisie A → B, trajet) et `#a` (autoroute : detection, choix, resultats) : trace rapide puis detaille, barre de progression + bande « tout le trajet », recommandation, frise, classement (+ stations considerees), balayage des vrais detours, etape survolee / choisie sur la carte (`hoverStop`, `focusStop`), suivi en direct, bandeau « Vous roulez sur l'A7 » |
+| `tour.js` | Visite guidee (chargee a la demande) : etapes (`tourSlides()`, prix d'exemple = mediane nationale du jour `samplePrices()`), fenetre `#tour` (`openTour`, `tourStep`, `tourShow`, `closeTour` = visite vue), points d'etape, balayage tactile, annonce `#tour-live`, compteur de stations, puces de carburants de la derniere etape (`syncTour`) |
 | `sources.js` | Etat des sources (build : `data.json` ; navigateur : appels de la session) et rubrique repliee « Sources de donnees » des reglages |
 
 ---
@@ -134,7 +138,7 @@ Cas qui declenchent une mise a jour obligatoire :
 
 **Placeholders HTML** — format `{{NOM_MAJUSCULES}}` uniquement. Liste complete actuelle : `{{BUILD_DATE}}`, `{{BUILD_DATETIME_PARIS}}`, `{{BUILD_DATETIME_ISO}}`, `{{STATION_COUNT}}`, `{{FUEL_DATA_UPDATE_FOOTER_HTML}}`, `{{GIT_COMMIT_HTML}}`, `{{APP_JS}}`, `{{ICON_SVG}}`, `{{STYLES_CSS}}`. Ne pas en inventer sans les implementer dans `pipeline/generate.py`.
 
-**Ordre CSS fixe** — `pipeline/generate.py` concatene : variables → base → layout → nav → search → station → explore → favorites → vehicles → history → trip → components → map → utilities. `variables.css` en tete, `utilities.css` en queue.
+**Ordre CSS fixe** — `pipeline/generate.py` concatene : variables → base → layout → nav → search → station → explore → favorites → vehicles → history → trip → tour → components → map → utilities. `variables.css` en tete, `utilities.css` en queue.
 
 **Theme** — tokens dans `variables.css` : clair par defaut, sombre sous `@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) }` **et** `:root[data-theme="dark"]` (meme bloc duplique : le garder synchronise). Reglages > Theme pose `data-theme` sur `<html>`.
 
@@ -144,7 +148,9 @@ Cas qui declenchent une mise a jour obligatoire :
 
 **Historique : la branche `history` n'est ecrite que par la CI** — jamais de commit manuel dessus ; la reconstruire si besoin avec `python -m pipeline.history backfill …` puis laisser la CI publier.
 
-**Fenetres = `<div role="dialog">`** (`#settings-modal`, `#go-sheet`) — pas de balise `<dialog>`. Ouverture/fermeture via `dialog.js` (`openDialog` / `closeDialog`, classe `.hidden`), focus piege, Echap et clic sur le fond ferment la fenetre du dessus.
+**Fenetres = `<div role="dialog">`** (`#settings-modal`, `#go-sheet`, `#tour`) — pas de balise `<dialog>`. Ouverture/fermeture via `dialog.js` (`openDialog` / `closeDialog`, classe `.hidden`), focus piege, Echap et clic sur le fond (appui commence sur le fond) ferment la fenetre du dessus via `closeTop()` (`app.js`) : une fenetre qui a sa propre fermeture (reglages, visite) y est aiguillee.
+
+**Animations (visite guidee)** — CSS uniquement, jouees une fois sur l'etape affichee (`.tour-slide.is-active`), toutes finies en moins de 5 s (WCAG 2.2.2 : sinon il faudrait un bouton pause), jamais `infinite`, `fill-mode both` (etat final garde). « Mouvement reduit » : `base.css` annule les durees, `tour.css` les delais (etat final immediat) ; le compteur JS saute a la valeur finale. Illustrations decoratives (`aria-hidden`), le texte de l'etape est annonce par `#tour-live` ; etat d'etape lisible sans couleur (« 3 sur 9 », point courant plus large, `aria-current="step"`).
 
 **Liens externes dans la delegation** — un `<a href="https://…">` portant `data-act` (ex. « Y aller ») n'est pas bloque : `app.js` n'appelle `preventDefault()` que pour les autres elements.
 
@@ -195,6 +201,8 @@ app.js (module)
   → applyTheme() ; initRouter()
   → loadData() : data.json (revalide, ETag) → stations.<hash>.json (cache HTTP) → hydratation → state.db
   → render() : route courante (fragment d'URL) → vue enregistree
+  → premier lancement (accueil, rien d'enregistre, visite jamais vue) : import('./js/tour.js') → openTour()
+    (lien profond ou habitue : invitation `#onboard` sur l'accueil a la place)
   → primeGeo() (si permission deja accordee) ; scheduleRefresh() (20 min, page visible, sauf economie de donnees)
   → interactions : delegation data-act / data-change / data-input → modules specialises
   → retour sur l'onglet apres une pause → refreshData() (requete conditionnelle)
@@ -211,7 +219,7 @@ mode autoroute par la position : sampleMotion (3 positions) → [boussole a l'ar
 ```
 
 **Etat (`state.js`) :**
-- `prefs` : preferences persistees (`radius`, `maxAge`, `fuels`, `favs`, `vehicles` {…, tank, conso, cls}, `activeV`, `hist` {period, cmp}, `dataSaver`, `theme`, `recent` (lieux `p`, stations `s`, trajets `t`, autoroutes `a`), `welcomed`, `navApp` ('ask'|'waze'|'gmaps'|'apple'|'geo'), `mapStyle` ('plan'|'sat'), `trip` {detour, horizon (min, 0 = tout), liters, conso, cls, toll}) — modifiees uniquement via les setters / `save*()` du module ; `tripParams()` = vehicule actif sinon `prefs.trip`
+- `prefs` : preferences persistees (`radius`, `maxAge`, `fuels`, `favs`, `vehicles` {…, tank, conso, cls}, `activeV`, `hist` {period, cmp}, `dataSaver`, `theme`, `recent` (lieux `p`, stations `s`, trajets `t`, autoroutes `a`), `welcomed` (visite guidee vue, passee ou refusee : `setWelcomed()`), `navApp` ('ask'|'waze'|'gmaps'|'apple'|'geo'), `mapStyle` ('plan'|'sat'), `trip` {detour, horizon (min, 0 = tout), liters, conso, cls, toll}) — modifiees uniquement via les setters / `save*()` du module ; `tripParams()` = vehicule actif sinon `prefs.trip`
 - `state` : etat d'execution (`db`, `route`, `origin`, `geo`, `motion`, `sortFuel`, pagination, cartes, graphiques, caches de l'historique, `roads`, `trip` {key, route, vias, an…}, `tripReq`, `tripForm`, `tripView`, `tripLiters`, `tripEntry`, `hwOrigin`…)
 - Cles localStorage : constante `LS` (`carbuRadius`, `carbuFavorites`, `carbuVehicles`, `carbuActiveVehicle`, `carbuFuelSel`, `carbuWelcome`, `carbuMaxAge`, `carbuHistory`, `carbuDataSaver`, `carbuTheme`, `carbuRecent`, `carbuNavApp`, `carbuMapStyle`, `carbuTrip`). `carbuFuels` (ancien filtre sans UI) est purge au demarrage.
 
@@ -339,6 +347,14 @@ cd build && python -m http.server 8000
 - **Economie de donnees** : cartes differees (`mapSlot()` affiche un bouton ; `showMapNow()` memorise le choix pour la vue courante), tuiles non « retina », pas de rafraichissement periodique. Activee par defaut si `navigator.connection.saveData`.
 - **Fraicheur** : `isExpired()` = plus de `maxAge` jours revolus ; toujours passer par `visiblePrice()` pour afficher ou comparer un prix (filtre coherent partout, y compris les statistiques).
 
+**Visite guidee — zones de vigilance :**
+
+- **Chargement a la demande** : `app.js` ne connait le module qu'apres `withTour()` (`tour?.…` dans les actions). Ne pas l'importer statiquement (poids inutile pour un habitue).
+- **Etapes superposees** : toutes dans la meme cellule de grille ; seule `.is-active` est dans le flux, les autres sont `position: absolute; inset: 0` (rognees a sa taille : pas de defilement dans le vide) et `inert` (ni focus ni lecteur d'ecran). La carte a une hauteur fixe sur grand ecran (« Suivant » ne bouge pas).
+- **Illustrations** : repere 320 × 180 (`.ob-stage`, 16:9) ; les elements HTML poses sur le SVG utilisent les memes coordonnees en %. `.ob-wide` (plan, autoroute) etire le decor (`preserveAspectRatio="none"` + `vector-effect: non-scaling-stroke`). Position par `translate` / `left` / `top`, jamais par `transform` (reserve aux animations). Le test front exige que chaque classe `.ob-*` du HTML soit stylee et inversement.
+- **Specificite** : `tour.css` precede `components.css` : surcharger `.btn` avec deux classes (`.btn.tour-next`), `.dialog-backdrop` avec `.tour-bg.dialog-backdrop`.
+- **Fermeture = visite vue** : `closeTour()` (bouton, Echap, fond, changement d'ecran via `closeAllDialogs()`) appelle `setWelcomed()` et masque `#onboard`. Les puces de carburants de la derniere etape sont redessinees par `syncTour()` (appele par `onFiltersChange`), focus conserve.
+
 **Trajets et autoroute — zones de vigilance :**
 
 - **Cote de la chaussee** : on roule a droite ; une station est accessible si elle est a droite du trace IGN (`project().side === -1`). A moins de 20 m du trace (coordonnees imprecises), l'indice d'adresse (« Aire de X Est », hors « Sens A - B ») tranche (`sideHint`).
@@ -419,10 +435,11 @@ node tests/territory.mjs [filtre]    # Banc d'essai reseau : 23 trajets reels su
 - Itineraires et vrais detours : IGN Geoplateforme `data.geopf.fr/navigation/itineraire` (navigateur, sans cle) ; chaussee sous la position : WFS BD TOPO `troncon_de_route` (navigateur)
 - Sorties d'autoroute : Overpass `highway=motorway_junction` ; peages : OpenTollData (`github.com/louis2038/OpenTollData`, ODbL : attribution dans « A propos » et le detail du peage) + `data.gouv.fr` « Tarifs autoroutes APRR » (Licence Ouverte) ; terminus : WFS IGN `route_numerotee_ou_nommee` — tous au build, caches 7 jours
 
-**Poids reseau (gzip) :** premiere visite ≈ 148 Ko (prix) + 358 Ko (stations) + ~75 Ko (HTML/CSS/JS) ; visite suivante sans nouveaux prix ≈ quelques requetes 304 ; nouveaux prix ≈ 148 Ko. Leaflet (~45 Ko) et Chart.js (~60 Ko) seulement si une carte / un graphique est affiche ; `roads.<hash>.json` (~250 Ko) seulement sur les ecrans trajet / autoroute ; un trajet ≈ 2 traces IGN (rapide puis detaille, 50-350 Ko chacun) + ~5 Ko par vrai detour et par trajet direct de reference (150 au plus, 30 en economie de donnees).
+**Poids reseau (gzip) :** premiere visite ≈ 148 Ko (prix) + 358 Ko (stations) + ~75 Ko (HTML/CSS/JS) ; visite suivante sans nouveaux prix ≈ quelques requetes 304 ; nouveaux prix ≈ 148 Ko. Leaflet (~45 Ko) et Chart.js (~60 Ko) seulement si une carte / un graphique est affiche ; `js/tour.js` (~6 Ko) seulement au premier lancement ou a la relance de la visite (ses styles, ~5 Ko, sont dans la feuille commune) ; `roads.<hash>.json` (~250 Ko) seulement sur les ecrans trajet / autoroute ; un trajet ≈ 2 traces IGN (rapide puis detaille, 50-350 Ko chacun) + ~5 Ko par vrai detour et par trajet direct de reference (150 au plus, 30 en economie de donnees).
 
 **Design system :**
 - Accent : `#2563eb` (bleu) ; polices systeme (aucun telechargement)
+- Decor des illustrations de la visite : `--ob-land`, `--ob-road`, `--ob-asphalt` (`variables.css`, clair + sombre) ; panneaux d'autoroute bleu fixe `#1f4fbf`
 - Semantique : vert (bon prix / baisse), ambre (moyen / avertissement), rouge (cher / hausse / rupture)
 - Theme : automatique (systeme), clair ou sombre force (Reglages)
 - Mobile-first : barre du bas sur mobile, onglets en haut sur grand ecran ; listes + carte collante a droite au-dela de 1024 px

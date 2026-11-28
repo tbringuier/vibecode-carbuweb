@@ -1,4 +1,4 @@
-/* search.css — Accueil (recherche, filtres carburants, guide), lignes de liste, barre d'outils des listes */
+/* search.css — Accueil (recherche, filtres carburants, invitation à la visite guidée), lignes de liste, barre d'outils des listes */
 
 .hero {
   padding: 1.25rem 1rem 1rem;
@@ -161,43 +161,56 @@
   color: var(--t2);
 }
 
-/* Guide de première visite */
+/* Invitation à la visite guidée (première visite arrivée par un lien, ou visite pas encore vue) */
 
 .onboard {
-  padding: 1rem 1.125rem;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: .75rem 1rem;
+  padding: .875rem 1rem;
   margin-bottom: 1rem;
   border: 1px solid color-mix(in oklab, var(--ac) 30%, var(--bd));
   border-radius: var(--rx);
   background: var(--ab);
+  animation: slide-up var(--dur-3) var(--ease);
+}
+
+.onboard-ico {
+  flex-shrink: 0;
+  display: grid;
+  place-items: center;
+  width: 2.5rem;
+  height: 2.5rem;
+  border-radius: 50%;
+  background: var(--ac);
+  color: var(--ac-tx);
+}
+
+.onboard-ico .icon {
+  width: 1.25rem;
+  height: 1.25rem;
+}
+
+.onboard-txt {
+  flex: 1 1 14rem;
+  min-width: 0;
 }
 
 .onboard h2 {
   font-size: 1rem;
   font-weight: 800;
-  margin-bottom: .5rem;
 }
 
-.onboard-steps {
-  display: grid;
-  gap: .375rem;
-  padding-left: 1.25rem;
+.onboard p {
   font-size: .875rem;
   color: var(--t2);
 }
 
-.onboard-steps li::marker {
-  color: var(--ac);
-  font-weight: 800;
-}
-
-.onboard-steps b {
-  color: var(--tx);
-}
-
-.onboard-more {
-  margin: .625rem 0 .75rem;
-  font-size: .8125rem;
-  color: var(--t2);
+.onboard-act {
+  display: flex;
+  flex-wrap: wrap;
+  gap: .5rem;
 }
 
 /* Groupes de résultats et lignes de liste (partagés par toutes les listes) */

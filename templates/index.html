@@ -76,15 +76,15 @@
         </div>
 
         <div id="onboard" class="onboard hidden" role="note" aria-labelledby="onboard-t">
-          <h2 id="onboard-t">Comment ça marche&nbsp;?</h2>
-          <ol class="onboard-steps">
-            <li><b>Choisissez vos carburants</b> juste au-dessus (vous pouvez en cocher plusieurs).</li>
-            <li><b>Cherchez une ville</b> ou touchez <b>Autour de moi</b>. En voyage : <b>Sur mon trajet</b> ou <b>Sur l’autoroute</b>.</li>
-            <li><b>Comparez</b> : <span class="lg-dot cheap"></span>vert = le moins cher du secteur, <span class="lg-dot mid"></span>orange = à moins de 3&nbsp;centimes, <span class="lg-dot dear"></span>rouge = plus cher.</li>
-            <li><b>Touchez « Y aller »</b> pour lancer Waze, Google Maps ou votre GPS.</li>
-          </ol>
-          <p class="onboard-more">L’étoile garde une station ou un lieu en favori. Dans <b>Réglages</b>, ajoutez votre véhicule pour voir le prix du plein.</p>
-          <button type="button" class="btn btn-p btn-sm" data-act="welcome-ok">J’ai compris</button>
+          <span class="onboard-ico" aria-hidden="true"><svg class="icon" viewBox="0 0 24 24"><path d="M12 2a10 10 0 100 20 10 10 0 000-20zm-2 14.5v-9l6 4.5-6 4.5z"/></svg></span>
+          <div class="onboard-txt">
+            <h2 id="onboard-t">Première visite&nbsp;?</h2>
+            <p>Découvrez en une minute comment trouver le carburant le moins cher : autour de vous, sur un trajet ou sur l’autoroute.</p>
+          </div>
+          <div class="onboard-act">
+            <button type="button" class="btn btn-p btn-sm" data-act="tour">Lancer la visite guidée</button>
+            <button type="button" class="btn btn-g btn-sm" data-act="welcome-ok">Non merci</button>
+          </div>
         </div>
 
         <div id="sresults" aria-live="polite"></div>
@@ -289,7 +289,10 @@
       <section class="m-sec" aria-labelledby="m-about">
         <h3 id="m-about">À propos</h3>
         <p class="m-sec-desc">Prix officiels publiés par l’État (data.economie.gouv.fr), historique depuis 2007 (archives officielles), cartes © OpenStreetMap, itinéraires et tracés IGN (Géoplateforme), tarifs de péage OpenTollData (ODbL) et APRR (data.gouv.fr). Site indépendant, sans publicité ni traceur.</p>
-        <button type="button" class="btn btn-sm" data-act="refresh" id="btn-refresh">Vérifier les nouveaux prix</button>
+        <div class="btn-row">
+          <button type="button" class="btn btn-sm" data-act="refresh" id="btn-refresh">Vérifier les nouveaux prix</button>
+          <button type="button" class="btn btn-sm" data-act="tour">Revoir la présentation</button>
+        </div>
       </section>
 
       <details class="m-sec src-panel">
@@ -314,6 +317,27 @@
   </div>
 </div>
 
+<!-- Visite guidée : étapes et points remplis par js/tour.js (chargé à la demande). -->
+<div id="tour" class="hidden">
+  <div class="dialog-backdrop tour-bg">
+    <div class="tour-card" role="dialog" aria-modal="true" aria-labelledby="tour-title">
+      <div class="tour-head">
+        <h2 class="tour-title"><span id="tour-title">Découvrir Carbu’Web</span><span class="tour-count" id="tour-step"></span></h2>
+        <button type="button" class="btn btn-g btn-sm" id="tour-skip" data-act="tour-close" aria-label="Passer la présentation">Passer</button>
+      </div>
+      <div class="tour-view" id="tour-slides"></div>
+      <div class="tour-foot">
+        <div class="tour-dots" id="tour-dots" role="group" aria-label="Étapes de la présentation"></div>
+        <div class="tour-nav">
+          <button type="button" class="btn btn-g tour-prev" id="tour-prev" data-act="tour-prev">Précédent</button>
+          <button type="button" class="btn btn-p tour-next" id="tour-next" data-act="tour-next">Suivant</button>
+        </div>
+      </div>
+      <p id="tour-live" class="sr-only" aria-live="polite"></p>
+    </div>
+  </div>
+</div>
+
 <div id="toast" role="status" aria-live="polite"></div>
 
 <nav id="bottom-nav" aria-label="Sections">
@@ -332,7 +356,7 @@
 </nav>
 
 <footer>
-  <p>Carbu’Web · <span id="ft-count">{{STATION_COUNT}}</span> stations · <a href="https://data.economie.gouv.fr" target="_blank" rel="noopener">data.economie.gouv.fr</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a></p>
+  <p>Carbu’Web · <span id="ft-count">{{STATION_COUNT}}</span> stations · <a href="https://data.economie.gouv.fr" target="_blank" rel="noopener">data.economie.gouv.fr</a> · <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> · <button type="button" class="btn-link" data-act="tour">Visite guidée</button></p>
   <p>{{FUEL_DATA_UPDATE_FOOTER_HTML}} · Version du <time datetime="{{BUILD_DATETIME_ISO}}">{{BUILD_DATETIME_PARIS}}</time> · {{GIT_COMMIT_HTML}}</p>
 </footer>
 

@@ -142,12 +142,12 @@ def generate_site():
     styles_css_name = f"styles.{build_ts}.css"
 
     # CSS — concatenate in order, minify, write.
-    # Order matters: variables -> base -> layout -> feature CSS (dont trip) -> components -> map -> utilities.
+    # Order matters: variables -> base -> layout -> feature CSS (dont trip, tour) -> components -> map -> utilities.
     # Utilities last so utility classes can override earlier rules when the same specificity applies.
     CSS_ORDER = [
         "variables.css", "base.css", "layout.css", "nav.css",
         "search.css", "station.css", "explore.css", "favorites.css",
-        "vehicles.css", "history.css", "trip.css", "components.css", "map.css", "utilities.css",
+        "vehicles.css", "history.css", "trip.css", "tour.css", "components.css", "map.css", "utilities.css",
     ]
     css_dir = os.path.join(TEMPLATES_DIR, "css")
     css_parts = []
