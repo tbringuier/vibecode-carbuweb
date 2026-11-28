@@ -147,3 +147,27 @@ HTTP_NO_CACHE_HEADERS = {
     "Cache-Control": "no-cache, no-store, max-age=0",
     "Pragma": "no-cache",
 }
+
+# ---------------------------------------------------------------------------
+# Autoroutes : sorties, peages, traces (pipeline/roads.py -> build/roads.<hash>.json)
+# ---------------------------------------------------------------------------
+
+# Donnees peu changeantes : une copie de moins de ROADS_MAX_AGE_DAYS jours est reutilisee
+# sans requete (Overpass / IGN / GitHub menages). Au-dela, nouvelle tentative, repli sur la copie.
+ROADS_MAX_AGE_DAYS = 7
+ROADS_FILE_PREFIX = "roads-"   # datasets/roads-<partie>-<date>.json (conserves par cleanup)
+ROADS_FORMAT_VERSION = 1
+
+# Tarifs de peage : OpenTollData (ODbL), gares reliees a OpenStreetMap, ASF / APRR / AREA / Cofiroute.
+OPENTOLLDATA_BASE = "https://raw.githubusercontent.com/louis2038/OpenTollData/HEAD/parse/"
+# Tarifs officiels APRR / AREA (Licence Ouverte) : prioritaires quand les gares correspondent.
+APRR_DATASET_API = "https://www.data.gouv.fr/api/1/datasets/tarifs-autoroutes-aprr/"
+# Classes de peage publiees : 1 = vehicule leger, 2 = vehicule intermediaire (> 2 m), 5 = moto.
+TOLL_CLASSES = (1, 2, 5)
+
+# Trace des autoroutes (IGN BD TOPO, WFS public sans cle) : liste et terminus du mode autoroute.
+IGN_WFS_URL = "https://data.geopf.fr/wfs/ows"
+# Parties etrangeres (AP-7 espagnole, A10 italienne...) et outre-mer exclues.
+HIGHWAY_FOREIGN_MANAGERS = ("Espagne", "Italie", "Suisse", "Belgique", "Allemagne", "Luxembourg", "Monaco", "Andorre")
+METRO_BBOX = (41.0, -5.6, 51.6, 10.0)   # lat min, lon min, lat max, lon max
+HIGHWAY_MIN_KM = 8                      # autoroutes plus courtes : omises de la liste

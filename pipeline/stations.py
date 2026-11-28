@@ -17,15 +17,23 @@ from .helpers import (
 log = logging.getLogger("carbuweb")
 
 
-def register_station(db, osm, sid, region, dept, city, cp, addr, lat, lon, horaires_raw):
-    """Enregistre une station dans la DB si absente. Idempotent."""
+def register_station(db, osm, sid, region, dept, city, cp, addr, lat, lon, horaires_raw, pop=""):
+    """Enregistre une station dans la DB si absente. Idempotent.
+
+    `pop` : type de voie de la source (« A » = autoroute, « R » = route).
+    """
     if sid in db["stations"]:
+        if pop == "A":
+            db["stations"][sid]["autoroute"] = True
         return
     dk = f"{region}_{dept}"
-    osm_info = osm.get(sid, {"nom": None, "url": None})
+    osm_info = osm.get(sid) or {"nom": None, "url": None}
     db["stations"][sid] = {
-        "nom_osm": osm_info["nom"],
-        "url_osm": osm_info["url"],
+        "nom_osm": osm_info.get("nom"),
+        "url_osm": osm_info.get("url"),
+        "osm_lat": osm_info.get("lat"),
+        "osm_lon": osm_info.get("lon"),
+        "autoroute": pop == "A",
         "adresse": addr,
         "ville": city,
         "code_postal": cp,
@@ -45,9 +53,9 @@ def register_station(db, osm, sid, region, dept, city, cp, addr, lat, lon, horai
     db["cp_index"].setdefault(cp, [])
     if sid not in db["cp_index"][cp]:
         db["cp_index"][cp].append(sid)
-    label = osm_info["nom"] or "Station-service"
+    label = osm_info.get("nom") or "Station-service"
     db["recherche_texte"][sid] = {
-        "texte_norm": normalize_text(f"{osm_info['nom'] or ''} {city} {addr} {cp}"),
+        "texte_norm": normalize_text(f"{osm_info.get('nom') or ''} {city} {addr} {cp}"),
         "label_affichage": f"{label} - {addr}, {cp} {city}",
     }
 
@@ -171,7 +179,7 @@ def merge_flux_instantane(db, osm=None):
             cp = str(row.get("Code postal", "")).strip()
             addr = str(row.get("Adresse", "")).strip()
             horaires = row.get("horaires", "")
-            register_station(db, osm, rid, region, dept, city, cp, addr, lat, lon, horaires)
+            register_station(db, osm, rid, region, dept, city, cp, addr, lat, lon, horaires, str(row.get("pop", "")).strip().upper())
             sid = rid
             created += 1
 
@@ -179,6 +187,10 @@ def merge_flux_instantane(db, osm=None):
             correlated += 1
         st = db["stations"][sid]
         merged_rows += 1
+        # Type de voie : le flux (plus recent) fait foi quand il le renseigne.
+        pop = str(row.get("pop", "")).strip().upper()
+        if pop in ("A", "R"):
+            st["autoroute"] = pop == "A"
 
         for fuel, price_col, time_col in RT_FUEL_COLUMNS:
             price = parse_price_cell(row.get(price_col))

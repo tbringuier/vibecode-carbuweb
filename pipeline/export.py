@@ -15,20 +15,25 @@ Format (v3), decode par ``templates/js/data.js`` :
 stations.<hash>.json
     {"v":3, "fuels":[...], "regions":[nom...], "depts":[[nom, code, i_region]...],
      "brands":[nom...],
-     "s":[[id, i_brand|-1, osm, adresse, ville, cp, i_dept, lat, lon], ...]}
+     "s":[[id, i_brand|-1, osm, adresse, ville, cp, i_dept, lat, lon], ...],
+     "a":[index des stations d'autoroute (source : champ pop = "A")]}
     osm      "n123" / "w123" / "r123" (noeud, chemin, relation OpenStreetMap) ou ""
+    lat/lon  position OpenStreetMap si elle est a moins de OSM_POSITION_MAX_M de la position
+             officielle (souvent arrondie a ~100 m : le cote de l'autoroute en depend), sinon officielle
     (les horaires d'ouverture ne sont pas publies : trop souvent absents ou faux dans la source)
 
 data.json
     {"v":3, "built":iso, "updated":iso, "updated_label":"28/11/2026 a 01:05",
      "stations":"stations.<hash>.json", "n":nb, "t0":minutes epoch,
      "p":[[i_carburant, prix millimes, minutes depuis t0, ...], ...],   # aligne sur "s"
-     "r":{"<index station>":[i_carburant, jour depuis 1970, ...]}}       # ruptures recentes
+     "r":{"<index station>":[i_carburant, jour depuis 1970, ...]},       # ruptures recentes
+     "roads":"roads.<hash>.json" (facultatif, voir roads.py), "sources":[etat des sources du build]}
 """
 
 import hashlib
 import json
 import logging
+import math
 import os
 import re
 from collections import Counter, defaultdict
@@ -53,6 +58,29 @@ def cp_dept_code(cp):
     if len(cp) < 2 or not cp[:2].isdigit():
         return ""
     return cp[:3] if cp.startswith("97") else cp[:2]
+
+
+# Au-dela, la position OpenStreetMap designe sans doute un autre objet : la position officielle fait foi.
+OSM_POSITION_MAX_M = 300
+
+
+def _dist_m(lat1, lon1, lat2, lon2):
+    k = math.pi / 180
+    x = (lon2 - lon1) * k * math.cos((lat1 + lat2) / 2 * k)
+    return math.hypot(x, (lat2 - lat1) * k) * 6371000
+
+
+def station_position(st):
+    """(lat, lon) publiee : OpenStreetMap si coherente avec la source, sinon la source (None si aucune)."""
+    lat, lon = st.get("lat"), st.get("lon")
+    olat, olon = st.get("osm_lat"), st.get("osm_lon")
+    if olat is not None and olon is not None:
+        olat, olon = float(olat), float(olon)
+        if lat is None or lon is None or _dist_m(float(lat), float(lon), olat, olon) <= OSM_POSITION_MAX_M:
+            return olat, olon
+    if lat is None or lon is None:
+        return None
+    return float(lat), float(lon)
 
 
 def osm_ref(url):
@@ -129,12 +157,13 @@ def build_payloads(db, today=None):
     dept_idx = {n: i for i, n in enumerate(dept_names)}
 
     brands = {}
-    rows, prices, ruptures = [], [], {}
+    rows, prices, ruptures, highway = [], [], {}, []
     stamps = []
     min_day = (today - EPOCH).days - EXPORT_RUPTURE_MAX_AGE_DAYS
     for sid in sorted(stations, key=lambda s: (len(s), s)):
         st = stations[sid]
-        if st.get("lat") is None or st.get("lon") is None:
+        pos = station_position(st)
+        if pos is None:
             continue
         name, _ = resolved[sid]
         brand = st.get("nom_osm") or ""
@@ -148,9 +177,11 @@ def build_payloads(db, today=None):
             st.get("ville") or "",
             st.get("code_postal") or "",
             dept_idx.get(name, -1),
-            round(float(st["lat"]), 5),
-            round(float(st["lon"]), 5),
+            round(pos[0], 5),
+            round(pos[1], 5),
         ])
+        if st.get("autoroute"):
+            highway.append(len(rows) - 1)
         p = []
         for fuel in ALL_FUELS:
             e = (st.get("carburants_disponibles") or {}).get(fuel)
@@ -191,6 +222,7 @@ def build_payloads(db, today=None):
         "depts": depts,
         "brands": list(brands),
         "s": rows,
+        "a": highway,
     }
     meta = db.get("meta") or {}
     data_doc = {
@@ -210,9 +242,13 @@ def _dumps(doc):
     return json.dumps(doc, ensure_ascii=False, separators=(",", ":"))
 
 
-def write_frontend_data(db, build_dir, today=None):
-    """Ecrit data.json + stations.<hash>.json dans build_dir. Retourne le nom du fichier stations."""
+def write_frontend_data(db, build_dir, today=None, extra=None):
+    """Ecrit data.json + stations.<hash>.json dans build_dir. Retourne le nom du fichier stations.
+
+    `extra` : champs ajoutes a data.json (fichier roads, etat des sources).
+    """
     stations_doc, data_doc = build_payloads(db, today)
+    data_doc.update({k: v for k, v in (extra or {}).items() if v is not None})
     stations_text = _dumps(stations_doc)
     digest = hashlib.sha1(stations_text.encode("utf-8")).hexdigest()[:12]
     stations_name = f"stations.{digest}.json"
@@ -230,7 +266,7 @@ def write_frontend_data(db, build_dir, today=None):
         if name.startswith("stations.") and name.endswith(".json") and name != stations_name:
             os.remove(os.path.join(build_dir, name))
     log.info(
-        "Donnees navigateur : %s (%d Ko) + data.json (%d Ko), %d stations.",
-        stations_name, len(stations_text.encode()) // 1024, len(data_text.encode()) // 1024, data_doc["n"],
+        "Donnees navigateur : %s (%d Ko) + data.json (%d Ko), %d stations dont %d d'autoroute.",
+        stations_name, len(stations_text.encode()) // 1024, len(data_text.encode()) // 1024, data_doc["n"], len(stations_doc["a"]),
     )
     return stations_name

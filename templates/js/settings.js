@@ -1,6 +1,7 @@
 // settings.js — Paramètres (fenêtre modale), données de l'appareil (sauvegarde, restauration,
 // réinitialisation), thème, économie de données, rafraîchissement des prix, pied de page.
-import { state, prefs, setRadius, setMaxAge, setTheme, setDataSaver, setNavApp, setMapStyle, exportPrefs, importPrefs, resetStorage, storageAvailable, REFRESH_MS } from './state.js';
+import { state, prefs, setRadius, setMaxAge, setTheme, setDataSaver, setNavApp, setMapStyle, setTrip, exportPrefs, importPrefs, resetStorage, storageAvailable, REFRESH_MS } from './state.js';
+import { sourcesHtml } from './sources.js';
 import { $, fmtInt, ago, toast, plural } from './helpers.js';
 import { loadData, invalidateDerived, stationCount } from './data.js';
 import { clearHistCache } from './history.js';
@@ -20,6 +21,15 @@ function syncSettings() {
   $('ds-toggle').checked = prefs.dataSaver;
   $('nav-opts').innerHTML = ['ask', ...availableApps()].map(a => `<label class="opt"><input type="radio" name="navApp" value="${a}" data-change="nav-app"${prefs.navApp === a || (a === 'ask' && !availableApps().includes(prefs.navApp)) ? ' checked' : ''}> ${a === 'ask' ? 'Me demander' : APPS[a].name}</label>`).join('');
   document.querySelectorAll('input[name="mapStyle"]').forEach(r => { r.checked = r.value === prefs.mapStyle; });
+  document.querySelectorAll('input[name="tripDetour"]').forEach(r => { r.checked = +r.value === prefs.trip.detour; });
+  document.querySelectorAll('input[name="tripHorizon"]').forEach(r => { r.checked = +r.value === prefs.trip.horizon; });
+  $('trip-def-liters').value = prefs.trip.liters;
+  $('trip-def-conso').value = prefs.trip.conso;
+  $('trip-def-cls').value = String(prefs.trip.cls);
+  $('trip-def-toll').value = prefs.trip.toll || '';
+  const v = prefs.vehicles.find(x => x.id === prefs.activeV);
+  $('trip-veh-note').textContent = v ? `Profil « ${v.name} » actif : ${[v.tank && `réservoir ${v.tank} L`, v.conso && `${String(v.conso).replace('.', ',')} L/100`, `classe ${v.cls}`].filter(Boolean).join(', ')} (les valeurs manquantes viennent d’ici).` : 'Sans véhicule actif, ces valeurs servent au calcul du plein et du détour.';
+  $('src-body').innerHTML = sourcesHtml();
   const nf = prefs.favs.length, nv = prefs.vehicles.length, nr = prefs.recent.length;
   $('storage-info').innerHTML = storageAvailable()
     ? `Sur cet appareil : <b>${plural(nf, 'favori', 'favoris')}</b>, <b>${plural(nv, 'véhicule', 'véhicules')}</b>, ${plural(nr, 'élément récent', 'éléments récents')} et vos réglages. Rien n’est envoyé à un serveur et aucun cookie n’est utilisé.`
@@ -36,6 +46,15 @@ export function onMaxAge(el) { setMaxAge(el.value); invalidateDerived('stats'); 
 export function onTheme(el) { setTheme(el.value); applyTheme(); rerender(); }
 export function onNavApp(el) { setNavApp(el.value); refreshGoButtons(); }
 export function onMapStyle(el) { setMapStyle(el.value); rerender(); }
+// Trajets et autoroute : un seul gestionnaire (data-k = nom du réglage).
+export function onTripPref(el) {
+  const k = el.dataset.k;
+  const raw = el.type === 'number' ? el.value.replace(',', '.') : el.value;
+  if (el.type === 'number' && raw === '' && k !== 'toll') return;
+  setTrip({ [k]: raw === '' ? 0 : +raw });
+  if (el.type === 'number') el.value = prefs.trip[k] || (k === 'toll' ? '' : prefs.trip[k]);
+  if (['trip', 'highway', 'tripform'].includes(state.route?.view)) rerender();
+}
 export function onDataSaver(el) { setDataSaver(el.checked); scheduleRefresh(); rerender(); toast(el.checked ? 'Économie de données activée' : 'Économie de données désactivée'); }
 
 export function applyTheme() {

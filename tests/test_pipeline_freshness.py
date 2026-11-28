@@ -95,26 +95,32 @@ class DownloadFreshnessTests(unittest.TestCase):
 
     def test_download_daily_prices_calls_fetch_with_cache_busted_url(self):
         fake_response = MagicMock()
-        fake_response.iter_content.return_value = []
+        fake_response.iter_content.return_value = [b"xlsx"]
         with (
+            TemporaryDirectory() as tmp,
+            patch("pipeline.download.EXCEL_FILE", os.path.join(tmp, "out.xlsx")),
             patch("pipeline.download.build_download_url", return_value="https://example.test/daily?_cb=123") as build_url,
             patch("pipeline.download.fetch", return_value=fake_response) as fetch_mock,
-            patch("builtins.open", mock_open()),
         ):
             download_daily_prices()
+            # Ecriture via un fichier temporaire : jamais de fichier partiel sous le nom definitif.
+            self.assertEqual(os.listdir(tmp), ["out.xlsx"])
 
         build_url.assert_called_once_with(download_module.EXCEL_URL)
         fetch_mock.assert_called_once_with("https://example.test/daily?_cb=123", stream=True, timeout=180, retries=10)
 
     def test_download_flux_prices_calls_fetch_with_cache_busted_url(self):
         fake_response = MagicMock()
-        fake_response.iter_content.return_value = []
+        fake_response.iter_content.return_value = [b"xlsx"]
         with (
+            TemporaryDirectory() as tmp,
+            patch("pipeline.download.EXCEL_RT_FILE", os.path.join(tmp, "out.xlsx")),
             patch("pipeline.download.build_download_url", return_value="https://example.test/rt?_cb=456") as build_url,
             patch("pipeline.download.fetch", return_value=fake_response) as fetch_mock,
-            patch("builtins.open", mock_open()),
         ):
             download_flux_prices()
+            # Ecriture via un fichier temporaire : jamais de fichier partiel sous le nom definitif.
+            self.assertEqual(os.listdir(tmp), ["out.xlsx"])
 
         build_url.assert_called_once_with(download_module.EXCEL_RT_URL)
         fetch_mock.assert_called_once_with("https://example.test/rt?_cb=456", stream=True, timeout=180, retries=10)
@@ -208,23 +214,23 @@ class MainOrchestrationTests(unittest.TestCase):
     def test_main_always_refreshes_price_exports_even_if_database_exists(self):
         with (
             patch("pipeline.main.cleanup_old_files") as cleanup_mock,
-            patch("pipeline.main.download_daily_prices") as daily_mock,
-            patch("pipeline.main.download_flux_prices") as flux_mock,
+            patch("pipeline.main.download_price_sources") as prices_mock,
             patch("pipeline.main.resolve_osm_mapping", return_value="osm.json") as osm_mock,
             patch("pipeline.main.build_database") as build_mock,
             patch("pipeline.main.generate_site") as site_mock,
             # Sans ce patch, le test lancerait la vraie phase historique (reseau + depot .history local).
             patch("pipeline.main.run_history_phase") as history_mock,
+            patch("pipeline.main.sources.update_data_json") as sources_mock,
         ):
             main_module.main()
 
         cleanup_mock.assert_called_once_with()
-        daily_mock.assert_called_once_with()
-        flux_mock.assert_called_once_with()
+        prices_mock.assert_called_once_with()
         osm_mock.assert_called_once_with()
         build_mock.assert_called_once_with("osm.json")
         site_mock.assert_called_once_with()
         history_mock.assert_called_once_with()
+        sources_mock.assert_called_once()
 
 
 class OsmFallbackTests(unittest.TestCase):
@@ -258,12 +264,12 @@ class OsmFallbackTests(unittest.TestCase):
             with p1, p2, p3, patch("pipeline.download.download_osm", side_effect=ConnectionError("down")):
                 self.assertEqual(download_module.resolve_osm_mapping(), latest)
 
-    def test_raises_when_overpass_fails_without_any_fallback(self):
+    def test_builds_without_mapping_when_overpass_fails_without_any_fallback(self):
+        # Facultatif : sans mapping, stations sans enseigne, mais le site est publie.
         with TemporaryDirectory() as tmp:
             p1, p2, p3 = self._patch_dirs(tmp)
             with p1, p2, p3, patch("pipeline.download.download_osm", side_effect=ConnectionError("down")):
-                with self.assertRaises(ConnectionError):
-                    download_module.resolve_osm_mapping()
+                self.assertIsNone(download_module.resolve_osm_mapping())
 
     def test_cleanup_keeps_only_latest_previous_osm_mapping(self):
         with TemporaryDirectory() as tmp:

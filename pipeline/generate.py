@@ -11,7 +11,9 @@ from datetime import datetime
 from zoneinfo import ZoneInfo
 
 from .config import BASE_DIR, BUILD_DIR, TEMPLATES_DIR, DB_FILE, TODAY
-from .export import write_frontend_data
+from . import sources
+from .export import station_position, write_frontend_data
+from .roads import run_roads_phase
 from .helpers import compute_latest_fuel_price_update_meta, footer_fuel_data_update_html
 
 log = logging.getLogger("carbuweb")
@@ -120,8 +122,16 @@ def generate_site():
         "latest_fuel_price_update_label_fr", "—"
     )
 
+    # Autoroutes (sorties, peages, terminus) : facultatif, ne bloque jamais le build.
+    positions = []
+    for st in (db_out.get("stations") or {}).values():
+        pos = station_position(st)
+        if pos:
+            positions.append((pos[0], pos[1], st.get("ville") or ""))
+    roads_name = run_roads_phase(positions, BUILD_DIR)
+
     # Donnees navigateur au format compact (voir pipeline/export.py) — pas la base complete.
-    write_frontend_data(db_out, BUILD_DIR)
+    write_frontend_data(db_out, BUILD_DIR, extra={"roads": roads_name, "sources": sources.export()})
 
     # Build timestamp for cache-busting filenames
     build_ts = str(int(time.time()))
@@ -132,12 +142,12 @@ def generate_site():
     styles_css_name = f"styles.{build_ts}.css"
 
     # CSS — concatenate in order, minify, write.
-    # Order matters: variables -> base -> layout -> feature CSS -> components -> map -> utilities.
+    # Order matters: variables -> base -> layout -> feature CSS (dont trip) -> components -> map -> utilities.
     # Utilities last so utility classes can override earlier rules when the same specificity applies.
     CSS_ORDER = [
         "variables.css", "base.css", "layout.css", "nav.css",
         "search.css", "station.css", "explore.css", "favorites.css",
-        "vehicles.css", "history.css", "components.css", "map.css", "utilities.css",
+        "vehicles.css", "history.css", "trip.css", "components.css", "map.css", "utilities.css",
     ]
     css_dir = os.path.join(TEMPLATES_DIR, "css")
     css_parts = []

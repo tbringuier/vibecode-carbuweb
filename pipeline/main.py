@@ -8,9 +8,10 @@ import pandas as pd
 
 from .aggregates import build_search_indexes, recompute_price_aggregates
 from .cleanup import cleanup_old_files
-from .config import ALL_FUELS, DB_FILE, EXCEL_FILE, OSM_FILE, TODAY, FUEL_PRICE_RANGES, PRICE_ABSURD_AGE_DAYS
+from .config import ALL_FUELS, BUILD_DIR, DB_FILE, EXCEL_FILE, OSM_FILE, TODAY, FUEL_PRICE_RANGES, PRICE_ABSURD_AGE_DAYS
 from .dedup import deduplicate_daily
-from .download import download_daily_prices, download_flux_prices, resolve_osm_mapping
+from . import sources
+from .download import download_price_sources, resolve_osm_mapping
 from .generate import generate_site
 from .helpers import compute_latest_fuel_price_update_meta, check_price_validity
 from .history import run_history_phase
@@ -25,12 +26,23 @@ logging.basicConfig(
 log = logging.getLogger("carbuweb")
 
 
+DAILY_COLUMNS = ["id", "Région", "Département", "ville", "Code postal", "adresse", "geom", "horaires", "pop",
+                 "Carburant", "Mise à jour des prix", "Prix", "Carburant en rupture", "Début rupture"]
+
+
 def build_database(osm_file=OSM_FILE):
     log.info("Building database ...")
-    df = pd.read_excel(EXCEL_FILE, dtype={"Code postal": str}).fillna("")
+    if os.path.isfile(EXCEL_FILE):
+        df = pd.read_excel(EXCEL_FILE, dtype={"Code postal": str}).fillna("")
+    else:
+        # Export quotidien indisponible : la base est construite depuis le seul flux instantane.
+        log.warning("Export quotidien absent (%s) : base construite depuis le flux instantane.", EXCEL_FILE)
+        df = pd.DataFrame(columns=DAILY_COLUMNS)
 
-    with open(osm_file, "r", encoding="utf-8") as f:
-        osm = json.load(f)
+    osm = {}
+    if osm_file and os.path.isfile(osm_file):
+        with open(osm_file, "r", encoding="utf-8") as f:
+            osm = json.load(f)
 
     db = {
         "stations": {},
@@ -55,7 +67,7 @@ def build_database(osm_file=OSM_FILE):
     for sid, info in station_rows.items():
         register_station(
             db, osm, sid, info["region"], info["dept"], info["city"],
-            info["cp"], info["addr"], info["lat"], info["lon"], info["horaires"],
+            info["cp"], info["addr"], info["lat"], info["lon"], info["horaires"], info.get("pop", ""),
         )
 
     inject_daily_prices(db, best_daily, ruptures)
@@ -108,9 +120,9 @@ def main():
     if os.environ.get("CARBUWEB_BUILD_DATE"):
         log.info("Date imposée par environnement (CI) : CARBUWEB_BUILD_DATE=%s", TODAY)
 
+    sources.reset()
     cleanup_old_files()
-    download_daily_prices()
-    download_flux_prices()
+    download_price_sources()
     osm_file = resolve_osm_mapping()
     build_database(osm_file)
 
@@ -118,4 +130,5 @@ def main():
     # Historique : branche `history` (CARBUWEB_HISTORY_DIR) mise a jour puis copiee dans build/history/.
     # Ne fait jamais echouer le build : en cas d'erreur, le site sort avec l'historique precedent.
     run_history_phase()
+    sources.update_data_json(BUILD_DIR)
     log.info("Build complete.")

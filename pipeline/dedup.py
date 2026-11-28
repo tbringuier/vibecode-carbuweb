@@ -32,6 +32,7 @@ def deduplicate_daily(df):
             station_rows[sid] = {
                 "region": region, "dept": dept, "city": city, "cp": cp,
                 "addr": addr, "lat": lat, "lon": lon, "horaires": row["horaires"],
+                "pop": str(row.get("pop", "") or "").strip().upper(),
             }
 
         fuel = row["Carburant"]

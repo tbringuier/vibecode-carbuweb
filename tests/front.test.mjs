@@ -51,7 +51,10 @@ test('validation des favoris / véhicules (stockage corrompu)', () => {
   assert.equal(cleanFav({ type: 'address', lat: 'x', lon: 2 }), null);
   assert.deepEqual(cleanFav({ type: 'address', lat: '48.1', lon: '-1.6', name: 'Rennes', radius: '500' }), { type: 'address', id: '48.10000--1.60000', name: 'Rennes', lat: 48.1, lon: -1.6, radius: 50 });
   assert.equal(cleanVehicle({ id: 'v1', name: 'A', fuels: ['Kérosène'] }), null);
-  assert.deepEqual(cleanVehicle({ id: 'v1', name: 'Clio', icon: '💥', fuels: ['SP98', 'E10'], tank: '45' }), { id: 'v1', name: 'Clio', icon: '🚗', fuels: ['E10', 'SP98'], tank: 45 });
+  assert.deepEqual(cleanVehicle({ id: 'v1', name: 'Clio', icon: '💥', fuels: ['SP98', 'E10'], tank: '45' }), { id: 'v1', name: 'Clio', icon: '🚗', fuels: ['E10', 'SP98'], tank: 45, conso: null, cls: 1 });
+  assert.deepEqual(cleanVehicle({ id: 'v2', name: 'Van', fuels: ['Gazole'], conso: '8.25', cls: '2' }), { id: 'v2', name: 'Van', icon: '🚗', fuels: ['Gazole'], tank: null, conso: 8.3, cls: 2 });
+  assert.equal(cleanVehicle({ id: 'v3', name: 'M', fuels: ['SP98'], conso: 99, cls: 4 }).conso, null, 'consommation hors bornes ignorée');
+  assert.equal(cleanVehicle({ id: 'v3', name: 'M', fuels: ['SP98'], cls: 4 }).cls, 1, 'classe inconnue -> 1');
   // La clé d'un lieu favori doit se retrouver depuis son adresse #p/lat,lon (5 décimales).
   assert.equal(favKey(45.7578137, 4.8320114), favKey(+(45.7578137).toFixed(5), +(4.8320114).toFixed(5)));
   assert.throws(() => importPrefs({ app: 'autre' }));
@@ -62,6 +65,8 @@ test('validation des favoris / véhicules (stockage corrompu)', () => {
   const r = importPrefs({ app: 'carbuweb', favorites: [{ type: 'station', id: '1000001' }, { type: 'station', id: '1000001' }, null], vehicles: [], fuels: [] });
   assert.equal(r.favs, 1, 'doublons et entrées invalides écartés');
   assert.equal(prefs.fuels.length, 6, 'sélection vide -> tous les carburants');
+  importPrefs({ app: 'carbuweb', trip: { detour: 7, horizon: 60, liters: '40', conso: 'x', cls: 5, toll: -3 } });
+  assert.deepEqual(prefs.trip, { detour: 10, horizon: 60, liters: 40, conso: 6.5, cls: 5, toll: 0 }, 'réglages trajet validés');
 });
 
 // Décodage des fichiers réellement générés (si un build est présent).
@@ -82,6 +87,17 @@ test('hydratation de build/data.json + stations.<hash>.json', { skip: !existsSyn
   assert.ok(s.id && s.name && Number.isFinite(s.lat) && s.dept && s.region, 'station complète');
   assert.equal(s.hours, undefined, 'pas d’horaires publiés');
   assert.equal(station(s.id), s);
+  assert.equal(state.db.list.filter(x => x.hw).length, (sd.a || []).length, 'stations d’autoroute');
+  assert.ok(Array.isArray(state.db.sources), 'état des sources publié');
+  if (live.roads) {
+    // Fichier autoroutes réel : décodage, tarifs cohérents, autoroutes et sorties.
+    assert.equal(state.db.roads, live.roads);
+    const R = await import('../templates/js/roads.js');
+    const roads = R.hydrateRoads(JSON.parse(readFileSync(new URL(live.roads, BUILD), 'utf8')));
+    assert.ok(roads.highways.length > 40 && roads.highway('A7') && roads.junctions.length > 1000);
+    const g = n => roads.gates.find(x => x.name === n);
+    if (g('PEAGE DE VIENNE') && g('PEAGE DE LANCON')) assert.ok(R.closedPrice(roads, g('PEAGE DE VIENNE'), g('PEAGE DE LANCON')) > 20);
+  }
   const f = Object.values(state.db.list.find(x => Object.keys(x.fuels).length).fuels)[0];
   assert.ok(f.p > 0.3 && f.p < 4 && f.t > Date.UTC(2020, 0, 1), 'prix et horodatage décodés');
   const st = zoneStats();
@@ -89,4 +105,143 @@ test('hydratation de build/data.json + stations.<hash>.json', { skip: !existsSyn
   assert.ok(searchIndex().length === live.n);
   assert.equal(await loadData(), false, 'données inchangées : pas de nouvelle hydratation');
   assert.ok(readdirSync(BUILD).filter(n => /^stations\..+\.json$/.test(n)).length === 1, 'un seul fichier stations publié');
+});
+
+// ---------------------------------------------------------------------------
+// Trajets et autoroute (réponses IGN et données autoroutes réelles figées dans tests/fixtures)
+// ---------------------------------------------------------------------------
+import { gunzipSync } from 'node:zlib';
+const fx = name => JSON.parse(name.endsWith('.gz') ? gunzipSync(readFileSync(new URL(`fixtures/${name}`, import.meta.url))).toString() : readFileSync(new URL(`fixtures/${name}`, import.meta.url), 'utf8'));
+const G = await import('../templates/js/geo.js');
+const H = await import('../templates/js/helpers.js');
+const R = await import('../templates/js/roads.js');
+const T = await import('../templates/js/trip.js');
+const GPS = await import('../templates/js/gps.js');
+const IGN = await import('../templates/js/ign.js');
+const mockFetch = doc => { globalThis.fetch = async () => ({ ok: true, status: 200, json: async () => doc }); };
+
+test('géométrie : polyligne, projection, côté de la route', () => {
+  assert.deepEqual(G.decodePolyline('_p~iF~ps|U_ulLnnqC_mqNvxq`@'), [[38.5, -120.2], [40.7, -120.95], [43.252, -126.453]]);
+  // Route plein sud le long d'un méridien : l'ouest est à droite.
+  const r = G.buildRoute([{ pts: [[45, 5], [44.9, 5], [44.8, 5]], km: 22.2, min: 12, ref: 'A7', toll: true, hw: true }]);
+  assert.ok(Math.abs(r.cum.at(-1) - 22.24) < 0.05);
+  const west = G.project(r, 44.9, 4.995, 1), east = G.project(r, 44.9, 5.005, 1);
+  assert.equal(west.side, -1, 'ouest = à droite en allant au sud');
+  assert.equal(east.side, 1);
+  assert.ok(Math.abs(west.s - 11.12) < 0.05 && Math.abs(west.d - 0.394) < 0.01);
+  assert.ok(Math.abs(G.timeAt(r, 11.12) - 6) < 0.05, 'durée répartie au prorata');
+  assert.ok(Math.abs(G.sAfter(r, 0, 6) - 11.12) < 0.05);
+  assert.equal(G.project(r, 44.9, 5.2, 1), null, 'hors couloir');
+  assert.equal(G.simplify([[45, 5], [44.95, 5.00001], [44.9, 5]], 0.01).length, 2);
+});
+
+test('directions en clair (points cardinaux)', () => {
+  assert.deepEqual(H.cardinal(178), { name: 'Sud', arrow: '↓' });
+  assert.deepEqual(H.cardinal(-40), { name: 'Nord-Ouest', arrow: '↖' });
+  assert.ok(Math.abs(H.bearing(45.76, 4.84, 43.3, 5.37) - 171) < 2, 'Lyon → Marseille : sud');
+  assert.equal(nb(H.fmtMin(65)), '1 h 05');
+  assert.equal(nb(H.fmtMin(0.2)), '< 1 min');
+  assert.equal(nb(H.fmtEurSigned(-0.7)), '−0,70 €');
+});
+
+test('GPS : 3 positions -> vitesse, cap, mouvement', () => {
+  const t0 = 1e12;
+  const m = GPS.motionFromFixes([{ lat: 45, lon: 5, acc: 8, t: t0 }, { lat: 44.9997, lon: 5, acc: 8, t: t0 + 1000 }, { lat: 44.9994, lon: 5, acc: 8, t: t0 + 2000 }]);
+  assert.ok(m.moving && Math.abs(m.speed - 120) < 2 && Math.abs(m.heading - 180) < 1);
+  const still = GPS.motionFromFixes([{ lat: 45, lon: 5, acc: 20, t: t0 }, { lat: 45.00005, lon: 5, acc: 20, t: t0 + 1000 }, { lat: 45, lon: 5.00004, acc: 20, t: t0 + 2000 }]);
+  assert.equal(still.moving, false, 'bruit GPS à l’arrêt : pas de cap');
+  assert.equal(still.heading, null);
+  const zero = GPS.motionFromFixes([{ lat: 45, lon: 5, acc: 8, t: t0, speed: 0 }, { lat: 44.9997, lon: 5, acc: 8, t: t0 + 1000, speed: 0 }, { lat: 44.9994, lon: 5, acc: 8, t: t0 + 2000, speed: 0 }]);
+  assert.ok(zero.moving && zero.speed > 100, 'vitesse GPS à 0 mais déplacement mesuré : en mouvement');
+  const doppler = GPS.motionFromFixes([{ lat: 45, lon: 5, acc: 8, t: t0, speed: 25 }, { lat: 44.9997, lon: 5, acc: 8, t: t0 + 1000, speed: 26 }, { lat: 44.9994, lon: 5, acc: 8, t: t0 + 2000, speed: 27 }]);
+  assert.equal(doppler.speed, 94, 'vitesse Doppler prioritaire');
+});
+
+test('mode autoroute : chaussée sous la position et terminus visé (WFS IGN réel, A7 à Chanas)', () => {
+  const feats = fx('wfs-a7-chanas.json').features.map(f => ({ ref: f.properties.cpx_numero, name: '', toll: true, sens: f.properties.sens_de_circulation, lines: (f.geometry.type === 'MultiLineString' ? f.geometry.coordinates : [f.geometry.coordinates]).map(l => l.map(c => [c[1], c[0]])) }));
+  const south = GPS.pickCarriageway(feats, 45.3, 4.819, 175), north = GPS.pickCarriageway(feats, 45.3, 4.819, 355);
+  assert.equal(south.ref, 'A7');
+  // Ici l'A7 file au sud-est (136°) : une chaussée par sens, de caps opposés.
+  assert.ok(H.angleDiff(south.bearing, 136) < 10 && H.angleDiff(north.bearing, 316) < 10 && H.angleDiff(south.bearing, north.bearing) > 170, 'une chaussée par sens');
+  assert.equal(GPS.pickCarriageway(feats, 45.3, 4.819, 46), null, 'cap perpendiculaire (route qui passe dessous) : pas sur cette autoroute');
+  const a7 = { ref: 'A7', a: { lat: 45.7045, lon: 4.83378, label: 'Lyon' }, b: { lat: 43.30603, lon: 5.37533, label: 'Marseille' } };
+  assert.equal(GPS.directionTo(a7, 45.3, 4.819, south.bearing), 1, 'vers Marseille');
+  assert.equal(GPS.directionTo(a7, 45.3, 4.819, north.bearing), 0, 'vers Lyon');
+  assert.equal(GPS.directionTo(a7, 43.33, 5.36, 0), 0, 'près du terminus sud en roulant au nord : vers Lyon');
+  assert.ok(T.refMatch('A7N', 'A7') && !T.refMatch('A71', 'A7'));
+  assert.equal(T.sideHint('AIRE DE LANCON EST', 180), 1, '« Est » en allant au sud : à gauche');
+  assert.equal(T.sideHint('AIRE DE MONTELIMAR OUEST', 180), -1);
+  assert.equal(T.sideHint('Aire X - Sens Lyon Marseille', 180), 0);
+});
+
+test('péage d’un trajet : Lyon → Marseille (tracé IGN réel, tarifs ASF)', async () => {
+  mockFetch(fx('ign-lyon-marseille.json.gz'));
+  const route = await IGN.route([{ lat: 45.7472, lon: 4.8412 }, { lat: 43.303, lon: 5.381 }]);
+  assert.equal(route.resource, 'bdtopo-pgr');
+  assert.ok(Math.abs(route.km - 314.65) < 0.01 && route.steps.some(s => s.toll) && route.steps.some(s => s.hw && s.ref === 'A7'));
+  const roads = R.hydrateRoads(fx('roads-a7.json.gz'));
+  const t = R.routeToll(route, roads, { cls: 1 });
+  assert.equal(t.known, true, JSON.stringify(t.missing));
+  assert.equal(t.total, 28, 'Vienne (ticket) → Lançon (paiement), classe 1');
+  assert.deepEqual(t.parts.map(p => [p.from.label, p.to.label]), [['Péage de Vienne', 'Péage de Lançon']]);
+  assert.equal(R.routeToll(route, roads, { cls: 5 }).total, 17, 'moto (classe 5)');
+  // Sorties de la chaussée sud uniquement, dans l'ordre (12 = Chanas, avant 13).
+  const ex = T.exitsAlong(route, roads);
+  const refs = ex.map(e => e.ref);
+  assert.ok(refs.indexOf('12') >= 0 && refs.indexOf('12') < refs.indexOf('13'));
+  assert.ok(!refs.includes('8'), 'sortie 8 : demi-échangeur, seulement vers le nord');
+  assert.equal(refs.filter(r => r === '12').length, 1, 'le nœud de la chaussée d’en face est écarté');
+  // Réseau non couvert (aucune gare connue) : total inconnu, jamais faux.
+  const empty = R.hydrateRoads({ v: 1, j: [], g: [[ 'X', 'X', 0, 0, 0, '', null, null, null ]], c: [[0, 0, 1, 1, 1]], h: [] });
+  const u = R.priceEvents([{ s: 1, gate: null, kind: 'enter' }, { s: 9, gate: null, kind: 'leave' }], empty);
+  assert.equal(u.known, false);
+});
+
+test('analyse d’un trajet : aires du bon côté, sortie, vrai détour et péage en plus', async () => {
+  mockFetch(fx('ign-lyon-marseille.json.gz'));
+  const route = await IGN.route([{ lat: 45.7472, lon: 4.8412 }, { lat: 43.303, lon: 5.381 }]);
+  const roads = R.hydrateRoads(fx('roads-a7.json.gz'));
+  const now = Date.now();
+  const st = (id, lat, lon, p, hw = false, addr = '') => ({ id, name: id, addr, city: 'X', cp: '', lat, lon, hw, fuels: { Gazole: { p, t: now } } });
+  const stations = [
+    st('chanas', 45.32128, 4.80769, 1.759),                                   // RN7, près de la sortie 12
+    st('solaize', 45.652, 4.836, 2.099, true, 'AIRE DE SOLAIZE'),             // aire, côté sud
+    st('serezin', 45.631, 4.819, 2.059, true, 'A7 AIRE DE SEREZIN DU RHONE'), // aire, côté nord
+    st('montelimar', 44.516, 4.78, 2.049, true, 'AIRE DE MONTELIMAR OUEST'),
+    st('lancon-est', 43.599, 5.159, 1.999, true, 'AIRE DE LANCON EST'),
+    st('loin', 45.0, 5.6, 1.5)                                                // hors couloir
+  ];
+  const an = T.analyze(route, { fuel: 'Gazole', stations, roads, detourMax: 10 });
+  const by = Object.fromEntries(an.cands.map(c => [c.s.id, c]));
+  assert.deepEqual(Object.keys(by).sort(), ['chanas', 'montelimar', 'solaize']);
+  assert.deepEqual(an.opposite.map(c => c.s.id).sort(), ['lancon-est', 'serezin']);
+  assert.equal(by.chanas.type, 'exit');
+  assert.equal(by.chanas.exit.ref, '12');
+  T.evaluate(an, { liters: 50, conso: 6.5, manualToll: 0 });
+  assert.equal(by.chanas.tollKnown, false, 'sans tarifs : péage en plus inconnu');
+  // D'après les tarifs, avant tout vrai détour : ticket Vienne → Chanas puis Chanas → Lançon.
+  T.estimateExitTolls(an, { roads, cls: 1, entry: null, baseToll: R.routeToll(route, roads, { cls: 1 }) });
+  assert.deepEqual([by.chanas.exit.tollEst.extra, by.chanas.exit.tollEst.gate.label], [0.7, 'Chanas']);
+  T.evaluate(an, { liters: 50, conso: 6.5 });
+  assert.deepEqual([by.chanas.tollKnown, by.chanas.tollFrom], [true, 'tariff']);
+  // Vrai détour IGN (sortie 12, station, retour) : +3,0 km, +7,4 min, péage 4,20 + 24,50 − 28,00 €.
+  mockFetch(fx('ign-detour-chanas.json.gz'));
+  const ends = T.detourEnds(an, by.chanas);
+  const via = await IGN.route([ends.p1, by.chanas.s, ends.p2]);
+  const base = R.routeToll(route, roads, { cls: 1 });
+  const real = T.applyReal(an, by.chanas, via, ends, { roads, cls: 1, entry: null, baseToll: base });
+  assert.ok(real.ok && Math.abs(real.km - 3.01) < 0.05 && Math.abs(real.min - 7.36) < 0.1, JSON.stringify(real));
+  assert.equal(real.toll, 0.7);
+  T.evaluate(an, { liters: 50, conso: 6.5 });
+  const c = by.chanas;
+  assert.ok(Math.abs(c.cost - (1.759 * 50 + 3.0144 * 0.065 * 1.759 + 0.7)) < 0.01);
+  assert.equal(T.ranked(an)[0], c);
+  assert.equal(T.bestAire(an).s.id, 'montelimar', 'aire la moins chère de votre côté');
+  // Horizon de 75 min : Chanas (≈ 59 min, sortie de Lyon comprise) oui, Montélimar (≈ 2 h 03) non.
+  const short = T.analyze(route, { fuel: 'Gazole', stations, roads, detourMax: 10, horizon: 75 });
+  assert.ok(!short.cands.some(x => x.s.id === 'montelimar') && short.cands.some(x => x.s.id === 'chanas'));
+  // Mode autoroute avec départ en route (km 50 parcourus) : Solaize est derrière.
+  const later = T.analyze(route, { fuel: 'Gazole', stations, roads, detourMax: 10, ref: 'A7', from: 50, react: 2 });
+  assert.ok(!later.cands.some(x => x.s.id === 'solaize'));
+  assert.ok(Math.abs(T.progressOf(route, 45.30219, 4.81944, 40) - 57.4) < 1.5, 'suivi : position projetée sur le trajet');
 });

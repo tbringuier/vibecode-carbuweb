@@ -4,6 +4,7 @@
 import { state, prefs, setMapStyle } from './state.js';
 import { E, fmtEur, ICON } from './helpers.js';
 import { loadLeaflet } from './vendor.js';
+import { markLive } from './sources.js';
 
 const OSM_A = '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 const IGN_A = 'Photos aériennes &copy; <a href="https://geoservices.ign.fr/">IGN</a>';
@@ -78,14 +79,16 @@ export function showMapNow(id) { forced[id] = location.hash; const r = requests[
 
 /**
  * markers : [{lat, lon, label, sub, id, cls ('cheap'|'mid'|'dear'|''), rank, price}]
- * opts    : {center: {lat, lon, label, radiusKm}, fit: true}
+ * opts    : {center: {lat, lon, label, radiusKm}, line: [[lat, lon]…] (trajet), ends: [{lat, lon, label}] (départ, arrivée),
+ *            me: {lat, lon} (position suivie)}
  */
 export async function renderMap(id, markers, opts = {}) {
   requests[id] = { markers, opts };
   const el = document.getElementById(id);
   if (!el || deferred(id)) return;
   let L;
-  try { L = await loadLeaflet(); } catch {
+  try { L = await loadLeaflet(); markLive('cdn', true); } catch (e) {
+    markLive('cdn', false, e?.message || 'Leaflet non chargé');
     el.innerHTML = '<div class="map-empty">Carte indisponible (hors ligne ?)</div>'; return;
   }
   const el2 = document.getElementById(id);
@@ -100,6 +103,11 @@ export async function renderMap(id, markers, opts = {}) {
     plan: L.tileLayer('https://{s}.tile.openstreetmap.fr/osmfr/{z}/{x}/{y}.png', { subdomains: 'abc', maxZoom: 19, minZoom: 4, attribution: OSM_A, detectRetina: retina }),
     sat: L.tileLayer(IGN_URL, { maxZoom: 19, minZoom: 4, attribution: IGN_A, detectRetina: retina })
   };
+  for (const [k, layer] of Object.entries(layers)) {
+    const src = k === 'sat' ? 'tiles-ign' : 'tiles-osm';
+    layer.once('tileload', () => markLive(src, true));
+    layer.on('tileerror', () => markLive(src, false, 'Tuiles non chargées'));
+  }
   layers[prefs.mapStyle].addTo(m);
   styleControl(L, m, layers);
   // Molette active seulement après un clic sur la carte : le défilement de la page n'est pas capturé.
@@ -110,7 +118,16 @@ export async function renderMap(id, markers, opts = {}) {
   const icons = {};
   const icon = (c, lbl) => { const k = c + '|' + (lbl || ''); return icons[k] ||= pinIcon(L, c, lbl); };
   const c = opts.center;
-  let circleBounds = null;
+  let circleBounds = null, lineBounds = null;
+  if (opts.line?.length > 1) {
+    const pl = L.polyline(opts.line, { color: PIN.blue, weight: 5, opacity: .7, interactive: false }).addTo(m);
+    lineBounds = pl.getBounds();
+  }
+  (opts.ends || []).forEach((p, i) => {
+    L.circleMarker([p.lat, p.lon], { radius: 8, color: '#fff', fillColor: i ? PIN.red : PIN.green, fillOpacity: 1, weight: 3 })
+      .bindPopup(`<div class="pop-body"><b>${i ? 'Arrivée' : 'Départ'}</b><span class="pop-meta">${E(p.label || '')}</span></div>`).addTo(m);
+  });
+  if (opts.me) L.circleMarker([opts.me.lat, opts.me.lon], { radius: 7, color: '#fff', fillColor: PIN.blue, fillOpacity: 1, weight: 3 }).bindPopup('<div class="pop-body"><b>Vous êtes ici</b></div>').addTo(m);
   if (c) {
     if (c.radiusKm) {
       L.circle([c.lat, c.lon], { radius: c.radiusKm * 1000, color: PIN.blue, fillColor: PIN.blue, fillOpacity: .04, weight: 1.5, dashArray: '6 4', interactive: false }).addTo(m);
@@ -131,7 +148,8 @@ export async function renderMap(id, markers, opts = {}) {
     L.marker([mk.lat, mk.lon], { icon: ic, title: mk.pill ? `${mk.label} · ${mk.pill}` : mk.label, riseOnHover: true, zIndexOffset: (markers.length - zRank[i]) * 1000 }).bindPopup(pop).addTo(m);
     bounds.push([mk.lat, mk.lon]);
   });
-  if (circleBounds) m.fitBounds(circleBounds, { padding: [12, 12] });
+  if (lineBounds) m.fitBounds(lineBounds, { padding: [24, 24] });
+  else if (circleBounds) m.fitBounds(circleBounds, { padding: [12, 12] });
   else if (bounds.length > 1) m.fitBounds(bounds, { padding: [28, 28], maxZoom: 14 });
   else if (bounds.length) m.setView(bounds[0], 14);
   else m.setView([46.6, 2.5], 5);

@@ -1,11 +1,12 @@
 // search.js — Recherche de l'accueil : zones et stations locales (instantané), puis villes et
 // adresses via Nominatim (OpenStreetMap, externe : requête débouncée et annulable) ; récents.
 import { state, prefs, favKey, clearRecent } from './state.js';
-import { $, E, ICON, norm, notice, loader, hav, plural } from './helpers.js';
+import { $, E, ICON, norm, notice, loader, hav, plural, titleCase } from './helpers.js';
 import { searchIndex, cpIndex, zoneIndex, station } from './data.js';
 import { hasVisibleFuel, visiblePrice } from './freshness.js';
 import { stationRow, sortFuelFor } from './lists.js';
-import { nearHash, zoneHash } from './navigation.js';
+import { nearHash, zoneHash, tripHash, highwayHash } from './navigation.js';
+import { markLive } from './sources.js';
 
 const MAX_STATIONS = 30;
 // Réponses Nominatim gardées pour la session : redessiner (changement de carburant…) ne relance pas l'API.
@@ -75,6 +76,7 @@ export async function doSearch() {
       const url = `https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&countrycodes=fr&limit=5&accept-language=fr`;
       const r = await fetch(url, { signal: ac.signal });
       if (r.ok) osmCache.set(key, await r.json());
+      markLive('nominatim', r.ok, r.ok ? '' : `HTTP ${r.status}`);
     }
     if (osmCache.has(key)) {
       const seen = new Set();
@@ -90,7 +92,7 @@ export async function doSearch() {
         return `<div class="s-item s-place"><a class="s-link" href="${nearHash(lat, lon, name)}"><span class="s-info"><span class="s-name"><span class="s-name-t">${E(name)}</span></span><span class="s-addr">${E(desc)}</span></span></a><button type="button" class="btn btn-g btn-i${on ? ' btn-star-on' : ''}" data-act="fav-place" data-lat="${lat}" data-lon="${lon}" data-name="${E(name)}" aria-pressed="${on}" aria-label="${on ? 'Retirer' : 'Ajouter'} ${E(name)} ${on ? 'des' : 'aux'} favoris">${on ? ICON.star : ICON.starO}</button></div>`;
       }).join('');
     }
-  } catch (e) { if (e.name !== 'AbortError') console.warn('Nominatim', e); }
+  } catch (e) { if (e.name !== 'AbortError') { console.warn('Nominatim', e); markLive('nominatim', false, e.message); } }
   if (ac.signal.aborted) return;
   const slot = $('osm-slot');
   if (slot) slot.outerHTML = osm ? group('Villes et adresses <span class="pill">OpenStreetMap</span>', osm) : '';
@@ -103,6 +105,7 @@ export function renderRecent() {
   const fuel = sortFuelFor(false);
   const rows = prefs.recent.map(r => {
     if (r.t === 'p') return `<a class="s-item" href="${nearHash(r.lat, r.lon, r.label)}"><span class="s-ico">${ICON.pin}</span><span class="s-info"><span class="s-name"><span class="s-name-t">${E(r.label)}</span></span><span class="s-addr">Stations autour de ce lieu</span></span>${ICON.chev}</a>`;
+    if (r.t === 't' || r.t === 'a') return recentTripRow(r);
     const s = station(r.id);
     if (!s) return '';
     const e = visiblePrice(s, fuel);
@@ -112,3 +115,11 @@ export function renderRecent() {
   box.innerHTML = `<div class="sec-h"><h2 class="sec-l">${ICON.history} Récents</h2><button type="button" class="btn btn-g btn-sm" data-act="recent-clear">Effacer</button></div><div class="card card-list">${rows.join('')}</div>`;
 }
 export function clearRecentList() { clearRecent(); renderRecent(); }
+
+// Trajet ou autoroute récents (accueil et écran de saisie d'un trajet).
+export function recentTripRow(r) {
+  if (r.t === 't') return `<a class="s-item" href="${tripHash(r.a, r.b)}"><span class="s-ico">${ICON.trip}</span><span class="s-info"><span class="s-name"><span class="s-name-t">${E(r.a.label)} → ${E(r.b.label)}</span></span><span class="s-addr">Stations sur ce trajet</span></span>${ICON.chev}</a>`;
+  const hw = state.roads?.highway(r.ref);
+  const dest = hw ? (r.dir ? hw.b : hw.a).label : '';
+  return `<a class="s-item" href="${highwayHash(r.ref, r.dir)}"><span class="s-ico">${ICON.highway}</span><span class="s-info"><span class="s-name"><span class="s-name-t">${E(r.ref)}${dest ? ` vers ${E(titleCase(dest))}` : ''}</span></span><span class="s-addr">Stations d’autoroute et près des sorties</span></span>${ICON.chev}</a>`;
+}

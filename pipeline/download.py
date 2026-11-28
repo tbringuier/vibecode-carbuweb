@@ -16,81 +16,112 @@ from .config import (
     HTTP_USER_AGENT,
     TODAY,
 )
+from . import sources
 from .cleanup import previous_osm_mappings
 from .helpers import build_download_url, fetch
 
 log = logging.getLogger("carbuweb")
 
 
+def _download_xlsx(url, path, label):
+    """Telecharge un export XLSX vers `path` (fichier partiel supprime en cas d'echec)."""
+    log.info("Téléchargement %s (%s) ...", label, TODAY)
+    tmp = path + ".part"
+    try:
+        resp = fetch(build_download_url(url), stream=True, timeout=180, retries=10)
+        with open(tmp, "wb") as f:
+            for chunk in resp.iter_content(chunk_size=8192):
+                f.write(chunk)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.remove(tmp)
+    log.info("%s OK → %s", label, path)
+
+
 def download_daily_prices():
     """Télécharge l'export quotidien data.gouv (toujours, pour données à jour)."""
-    log.info("Téléchargement prix quotidiens (%s) ...", TODAY)
-    resp = fetch(build_download_url(EXCEL_URL), stream=True, timeout=180, retries=10)
-    with open(EXCEL_FILE, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=8192):
-            f.write(chunk)
-    log.info("Prix quotidiens OK → %s", EXCEL_FILE)
+    _download_xlsx(EXCEL_URL, EXCEL_FILE, "prix quotidiens")
 
 
 def download_flux_prices():
     """Toujours retélécharger le flux instantané (ne pas réutiliser un fichier figé)."""
-    log.info("Téléchargement flux instantané (%s) ...", TODAY)
-    resp = fetch(build_download_url(EXCEL_RT_URL), stream=True, timeout=180, retries=10)
-    with open(EXCEL_RT_FILE, "wb") as f:
-        for chunk in resp.iter_content(chunk_size=8192):
-            f.write(chunk)
-    log.info("Flux instantané OK → %s", EXCEL_RT_FILE)
+    _download_xlsx(EXCEL_RT_URL, EXCEL_RT_FILE, "flux instantané")
 
 
-def download_osm():
-    log.info(
-        "Querying Overpass API for station names (up to %d attempts, %d mirrors) ...",
-        OVERPASS_MAX_ATTEMPTS,
-        len(OVERPASS_ENDPOINTS),
-    )
-    query = (
-        '[out:json][timeout:300];'
-        '(node["ref:FR:prix-carburants"];'
-        'way["ref:FR:prix-carburants"];'
-        'relation["ref:FR:prix-carburants"];);out tags;'
-    )
+def download_price_sources():
+    """Les deux exports de prix, chacun facultatif : il suffit que l'un des deux reponde.
+
+    Le flux instantane contient toutes les stations avec leurs prix les plus recents ;
+    l'export quotidien complete les stations absentes du flux. Si les deux echouent,
+    le build s'arrete et le site garde sa version precedente.
+    """
+    ok = 0
+    for sid, fn, path in (("prix-quotidien", download_daily_prices, EXCEL_FILE), ("prix-flux", download_flux_prices, EXCEL_RT_FILE)):
+        try:
+            fn()
+            sources.record(sid, "ok")
+            ok += 1
+        except Exception as exc:  # noqa: BLE001
+            if os.path.exists(path):
+                log.warning("%s : echec du telechargement (%s), fichier du jour deja present reutilise.", sid, exc)
+                sources.record(sid, "fallback", f"Téléchargement en échec, copie du jour réutilisée : {exc}")
+                ok += 1
+            else:
+                log.error("%s : source injoignable (%s).", sid, exc)
+                sources.record(sid, "error", str(exc))
+    if not ok:
+        raise RuntimeError("Aucune source de prix disponible : build interrompu (le site garde sa version precedente).")
+
+
+def overpass_query(query, label, timeout=300):
+    """Requete Overpass avec rotation des miroirs et pauses croissantes. Leve la derniere erreur."""
+    log.info("Overpass : %s (jusqu'a %d tentatives, %d miroirs) ...", label, OVERPASS_MAX_ATTEMPTS, len(OVERPASS_ENDPOINTS))
     headers = {"User-Agent": HTTP_USER_AGENT}
-    payload = {"data": query}
     last_exc = None
-    resp = None
     for attempt in range(1, OVERPASS_MAX_ATTEMPTS + 1):
         url = OVERPASS_ENDPOINTS[(attempt - 1) % len(OVERPASS_ENDPOINTS)]
         try:
-            r = requests.post(url, data=payload, headers=headers, timeout=300)
+            r = requests.post(url, data={"data": query}, headers=headers, timeout=timeout)
             r.raise_for_status()
-            resp = r
+            doc = r.json()
+            if doc.get("remark") and "error" in doc["remark"].lower():
+                raise RuntimeError(doc["remark"][:200])
             log.info("Overpass OK on attempt %d/%d (%s)", attempt, OVERPASS_MAX_ATTEMPTS, url)
-            break
-        except Exception as exc:
+            return doc
+        except Exception as exc:  # noqa: BLE001
             last_exc = exc
-            log.warning(
-                "Attempt %d/%d failed (%s): %s",
-                attempt,
-                OVERPASS_MAX_ATTEMPTS,
-                url,
-                exc,
-            )
+            log.warning("Attempt %d/%d failed (%s): %s", attempt, OVERPASS_MAX_ATTEMPTS, url, exc)
             if attempt < OVERPASS_MAX_ATTEMPTS:
                 # Pause plus longue après plusieurs échecs d'affilée sur le même miroir
                 cycle = (attempt - 1) // len(OVERPASS_ENDPOINTS) + 1
                 time.sleep(min(5 * cycle, 120))
-    if resp is None:
-        raise last_exc
+    raise last_exc
 
+
+def download_osm():
+    # `out tags center` : position OSM de la station (souvent plus precise que la source officielle).
+    query = (
+        '[out:json][timeout:300];'
+        '(node["ref:FR:prix-carburants"];'
+        'way["ref:FR:prix-carburants"];'
+        'relation["ref:FR:prix-carburants"];);out tags center;'
+    )
+    doc = overpass_query(query, "noms et positions des stations")
     mapping = {}
-    for el in resp.json().get("elements", []):
+    for el in doc.get("elements", []):
         tags = el.get("tags", {})
         sid = tags.get("ref:FR:prix-carburants")
         if sid:
-            mapping[sid] = {
+            entry = {
                 "nom": tags.get("name", tags.get("brand")) or None,
                 "url": f"https://www.openstreetmap.org/{el['type']}/{el['id']}",
             }
+            lat = el.get("lat", (el.get("center") or {}).get("lat"))
+            lon = el.get("lon", (el.get("center") or {}).get("lon"))
+            if lat is not None and lon is not None:
+                entry["lat"], entry["lon"] = round(float(lat), 6), round(float(lon), 6)
+            mapping[sid] = entry
     with open(OSM_FILE, "w", encoding="utf-8") as f:
         json.dump(mapping, f, ensure_ascii=False)
     log.info("OSM mapping built — %d stations.", len(mapping))
@@ -104,14 +135,20 @@ def resolve_osm_mapping():
     pour que le build suivant retente Overpass.
     """
     if os.path.exists(OSM_FILE):
+        sources.record("osm-stations", "ok", "Copie du jour", TODAY)
         return OSM_FILE
     try:
         download_osm()
+        sources.record("osm-stations", "ok")
         return OSM_FILE
     except Exception as exc:
         fallbacks = previous_osm_mappings()
         if not fallbacks:
-            raise
+            # Facultatif : sans mapping, les stations gardent leur nom generique et leur position source.
+            sources.record("osm-stations", "error", str(exc))
+            log.warning("Overpass indisponible (%s) et aucun mapping precedent : stations sans enseigne.", exc)
+            return None
+        sources.record("osm-stations", "fallback", f"Overpass injoignable : {exc}", os.path.basename(fallbacks[0])[12:22])
         log.warning(
             "Overpass indisponible (%s) — repli sur le mapping precedent %s",
             exc,

@@ -67,6 +67,11 @@
               Autour de moi
             </button>
           </div>
+          <div class="hero-modes">
+            <a class="btn hero-mode" href="#t"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3a3 3 0 00-1 5.83V15a5 5 0 005 5h4.17A3 3 0 1018 16.17V10a3 3 0 00-3-3H11V4.41l1.3 1.3 1.4-1.42L10 .59 6.3 4.3l1.4 1.42L9 4.41V9h6a1 1 0 011 1v6.17A3 3 0 0014.17 18H10a3 3 0 01-3-3V8.83A3 3 0 006 3z"/></svg><span><b>Sur mon trajet</b><span>De A à B, détour compris</span></span></a>
+            <a class="btn hero-mode" href="#a"><svg class="icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M7.4 3h2.1l-1 18H5.2L7.4 3zm7.1 0h2.1l2.2 18h-3.3l-1-18zM11 4h2v3h-2V4zm0 6h2v4h-2v-4zm0 7h2v4h-2v-4z"/></svg><span><b>Sur l’autoroute</b><span>Aires ou sortie, péage compris</span></span></a>
+          </div>
+          <div id="hw-banner" class="hidden" aria-live="polite"></div>
           <div id="home-filters"></div>
         </div>
 
@@ -74,7 +79,7 @@
           <h2 id="onboard-t">Comment ça marche&nbsp;?</h2>
           <ol class="onboard-steps">
             <li><b>Choisissez vos carburants</b> juste au-dessus (vous pouvez en cocher plusieurs).</li>
-            <li><b>Cherchez une ville</b> ou touchez <b>Autour de moi</b>.</li>
+            <li><b>Cherchez une ville</b> ou touchez <b>Autour de moi</b>. En voyage : <b>Sur mon trajet</b> ou <b>Sur l’autoroute</b>.</li>
             <li><b>Comparez</b> : <span class="lg-dot cheap"></span>vert = le moins cher du secteur, <span class="lg-dot mid"></span>orange = à moins de 3&nbsp;centimes, <span class="lg-dot dear"></span>rouge = plus cher.</li>
             <li><b>Touchez « Y aller »</b> pour lancer Waze, Google Maps ou votre GPS.</li>
           </ol>
@@ -181,6 +186,15 @@
             <input type="number" id="v-tank" class="inp inp-short" placeholder="50" min="1" max="999" inputmode="numeric">
             <p id="v-tank-err" class="err hidden">Indiquez un nombre entre 1 et 999.</p>
           </div>
+          <div class="v-form-row">
+            <label class="lbl" for="v-conso">Consommation en litres aux 100 km <span class="u-text-faint">(facultatif, pour le coût d’un détour)</span></label>
+            <input type="text" id="v-conso" class="inp inp-short" placeholder="6,5" inputmode="decimal" autocomplete="off">
+            <p id="v-conso-err" class="err hidden">Indiquez un nombre entre 1 et 40 (ex. : 6,5).</p>
+          </div>
+          <div class="v-form-row">
+            <label class="lbl" for="v-cls">Classe de péage</label>
+            <select id="v-cls" class="inp"></select>
+          </div>
           <div class="v-form-actions">
             <button type="button" class="btn btn-p btn-sm" data-act="v-save">Enregistrer</button>
             <button type="button" class="btn btn-sm" data-act="v-cancel">Annuler</button>
@@ -203,6 +217,34 @@
           <label class="opt"><input type="radio" name="maxAge" value="60" data-change="max-age"> 2 mois</label>
           <label class="opt"><input type="radio" name="maxAge" value="0" data-change="max-age"> Ne rien masquer</label>
         </fieldset>
+      </section>
+
+      <section class="m-sec" aria-labelledby="m-trip" id="m-trip-sec">
+        <h3 id="m-trip">Trajets et autoroute</h3>
+        <fieldset class="opts opts-first">
+          <legend class="lbl">Détour maximum accepté pour faire le plein (sortie, accès à la station et retour)</legend>
+          <label class="opt"><input type="radio" name="tripDetour" value="3" data-change="trip-pref" data-k="detour"> 3 min</label>
+          <label class="opt"><input type="radio" name="tripDetour" value="5" data-change="trip-pref" data-k="detour"> 5 min</label>
+          <label class="opt"><input type="radio" name="tripDetour" value="10" data-change="trip-pref" data-k="detour"> 10 min</label>
+          <label class="opt"><input type="radio" name="tripDetour" value="15" data-change="trip-pref" data-k="detour"> 15 min</label>
+          <label class="opt"><input type="radio" name="tripDetour" value="20" data-change="trip-pref" data-k="detour"> 20 min</label>
+          <label class="opt"><input type="radio" name="tripDetour" value="30" data-change="trip-pref" data-k="detour"> 30 min</label>
+        </fieldset>
+        <fieldset class="opts">
+          <legend class="lbl">Horizon : stations proposées devant vous</legend>
+          <label class="opt"><input type="radio" name="tripHorizon" value="15" data-change="trip-pref" data-k="horizon"> 15 min</label>
+          <label class="opt"><input type="radio" name="tripHorizon" value="30" data-change="trip-pref" data-k="horizon"> 30 min</label>
+          <label class="opt"><input type="radio" name="tripHorizon" value="60" data-change="trip-pref" data-k="horizon"> 1 h</label>
+          <label class="opt"><input type="radio" name="tripHorizon" value="120" data-change="trip-pref" data-k="horizon"> 2 h</label>
+          <label class="opt"><input type="radio" name="tripHorizon" value="0" data-change="trip-pref" data-k="horizon"> Tout le trajet</label>
+        </fieldset>
+        <div class="trip-defs">
+          <div class="field"><label class="lbl" for="trip-def-liters">Litres à mettre</label><input type="number" id="trip-def-liters" class="inp inp-short" min="1" max="999" inputmode="numeric" data-change="trip-pref" data-k="liters"></div>
+          <div class="field"><label class="lbl" for="trip-def-conso">Consommation (L/100 km)</label><input type="number" id="trip-def-conso" class="inp inp-short" min="1" max="40" step="0.1" inputmode="decimal" data-change="trip-pref" data-k="conso"></div>
+          <div class="field"><label class="lbl" for="trip-def-cls">Classe de péage</label><select id="trip-def-cls" class="inp" data-change="trip-pref" data-k="cls"><option value="1">Voiture (classe 1)</option><option value="2">Véhicule de plus de 2 m : van, camping-car (classe 2)</option><option value="5">Moto (classe 5)</option></select></div>
+          <div class="field"><label class="lbl" for="trip-def-toll">Péage en plus pour sortir et revenir, quand le tarif est inconnu (€)</label><input type="number" id="trip-def-toll" class="inp inp-short" min="0" max="200" step="0.1" inputmode="decimal" placeholder="0" data-change="trip-pref" data-k="toll"></div>
+        </div>
+        <p id="trip-veh-note" class="m-sec-desc"></p>
       </section>
 
       <section class="m-sec" aria-labelledby="m-nav">
@@ -246,9 +288,14 @@
 
       <section class="m-sec" aria-labelledby="m-about">
         <h3 id="m-about">À propos</h3>
-        <p class="m-sec-desc">Prix officiels publiés par l’État (data.economie.gouv.fr), historique depuis 2007 (archives officielles), cartes © OpenStreetMap. Site indépendant, sans publicité ni traceur.</p>
+        <p class="m-sec-desc">Prix officiels publiés par l’État (data.economie.gouv.fr), historique depuis 2007 (archives officielles), cartes © OpenStreetMap, itinéraires et tracés IGN (Géoplateforme), tarifs de péage OpenTollData (ODbL) et APRR (data.gouv.fr). Site indépendant, sans publicité ni traceur.</p>
         <button type="button" class="btn btn-sm" data-act="refresh" id="btn-refresh">Vérifier les nouveaux prix</button>
       </section>
+
+      <details class="m-sec src-panel">
+        <summary>Sources de données <span class="u-text-faint">(avancé)</span></summary>
+        <div id="src-body"></div>
+      </details>
     </div>
   </div>
 </div>

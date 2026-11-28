@@ -47,6 +47,16 @@ jobs:
           key: osm-mapping-${{ steps.builddate.outputs.date }}
           restore-keys: osm-mapping-
 
+      # Donnees autoroutes (sorties OSM, peages OpenTollData + data.gouv, traces IGN) : peu changeantes,
+      # reutilisees 7 jours sans requete (pipeline/roads.py) ; la copie restauree sert aussi de secours.
+      - name: Restaurer le cache des donnees autoroutes
+        id: roads-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: datasets/roads-*.json
+          key: roads-${{ steps.builddate.outputs.date }}
+          restore-keys: roads-
+
       # Historique des prix : branche orpheline `history` (voir pipeline/history.py).
       # Absente au premier run : creee vide, l'import retroactif des archives demarre alors.
       - name: Recuperer la branche d'historique
@@ -76,7 +86,7 @@ jobs:
       # Tests deterministes (sans reseau) : un echec bloque le deploiement, le site garde sa version precedente.
       - name: Tests
         run: |
-          .venv/bin/python -m unittest tests.test_pipeline_freshness tests.test_history tests.test_export
+          .venv/bin/python -m unittest tests.test_pipeline_freshness tests.test_history tests.test_export tests.test_roads
           for f in templates/js/*.js templates/app.js; do node -c "$f"; done
           node --test tests/front.test.mjs
 
@@ -94,6 +104,13 @@ jobs:
         with:
           path: datasets/osm_mapping-*.json
           key: osm-mapping-${{ steps.builddate.outputs.date }}
+
+      - name: Sauvegarder le cache des donnees autoroutes
+        if: steps.roads-cache.outputs.cache-hit != 'true' && hashFiles('datasets/roads-*.json') != ''
+        uses: actions/cache/save@v5
+        with:
+          path: datasets/roads-*.json
+          key: roads-${{ steps.builddate.outputs.date }}
 
       # Un commit par build qui change des donnees ; au-dela de HISTORY_KEEP_COMMITS commits,
       # les plus anciens sont fusionnes en un commit racine (memes arbres, simple re-chainage) :

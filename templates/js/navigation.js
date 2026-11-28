@@ -5,6 +5,11 @@
 //   #s/<id>                fiche station
 //   #p/<lat>,<lon>/<nom>   stations autour d'un point
 //   #z/r/<région>          stations d'une région      #z/d/<code>   d'un département
+//   #t                     saisie d'un trajet
+//   #t/<lat,lon>/<lat,lon>/<départ>/<arrivée>      stations sur un trajet A → B
+//   #a                     mode autoroute (détection GPS ou choix manuel)
+//   #a/<A7>/<0|1>[/<lat,lon>/<nom>]               autoroute A7 vers le terminus 0 (a) ou 1 (b),
+//                                                  depuis son début ou depuis un point
 import { state } from './state.js';
 import { $, E, ICON, toast } from './helpers.js';
 import { destroyMap } from './map.js';
@@ -21,13 +26,32 @@ export function parseHash(h = location.hash) {
     if (Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180) return { view: 'near', lat, lon, label: dec(rest.slice(1).join('/')) || 'Lieu' };
   }
   if (a === 'z' && (rest[0] === 'r' || rest[0] === 'd') && rest[1]) return { view: 'zone', kind: rest[0], key: dec(rest.slice(1).join('/')) };
+  if (a === 't') {
+    const pa = coords(rest[0]), pb = coords(rest[1]);
+    if (pa && pb) return { view: 'trip', a: { ...pa, label: dec(rest[2] || '') || 'Départ' }, b: { ...pb, label: dec(rest[3] || '') || 'Arrivée' } };
+    return { view: 'tripform' };
+  }
+  if (a === 'a') {
+    const ref = String(rest[0] || '').toUpperCase();
+    if (!/^A\d{1,3}$/.test(ref)) return { view: 'hwform' };
+    const from = coords(rest[2]);
+    return { view: 'highway', ref, dir: rest[1] === '0' ? 0 : 1, from: from ? { ...from, label: dec(rest[3] || '') || 'Départ' } : null };
+  }
   return { view: 'home', tab: 'recherche' };
 }
+function coords(t) {
+  const [lat, lon] = String(t || '').split(',').map(Number);
+  return Number.isFinite(lat) && Number.isFinite(lon) && Math.abs(lat) <= 90 && Math.abs(lon) <= 180 && t.includes(',') ? { lat, lon } : null;
+}
+const ll = p => `${(+p.lat).toFixed(5)},${(+p.lon).toFixed(5)}`;
+export const tripHash = (a, b) => `#t/${ll(a)}/${ll(b)}/${encodeURIComponent(a.label || '')}/${encodeURIComponent(b.label || '')}`;
+export const highwayHash = (ref, dir, from = null) => `#a/${ref}/${dir ? 1 : 0}${from ? `/${ll(from)}/${encodeURIComponent(from.label || '')}` : ''}`;
 export const stationHash = id => `#s/${encodeURIComponent(id)}`;
 export const nearHash = (lat, lon, label) => `#p/${(+lat).toFixed(5)},${(+lon).toFixed(5)}/${encodeURIComponent(label || '')}`;
 export const zoneHash = (kind, key) => `#z/${kind}/${encodeURIComponent(key)}`;
 
-// Vues enregistrées par app.js (évite les imports circulaires) : {home(tab), station(r), near(r), zone(r)}.
+// Vues enregistrées par app.js (évite les imports circulaires) : {home(tab), station(r), near(r), zone(r),
+// tripform(), trip(r), hwform(), highway(r)}.
 let views = {};
 export function registerViews(v) { views = v; }
 // Appelé à chaque changement d'écran (lien, retour, geste, GPS) : ferme les fenêtres ouvertes.

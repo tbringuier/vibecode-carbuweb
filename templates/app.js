@@ -15,10 +15,11 @@ import { renderExplorer, onExploreChange, sortDash, toggleReg, renderRanking } f
 import { histSet } from './js/history.js';
 import { renderFavs, toggleCurrent, togglePlace, removeFav, adjFavRadius, moveFav } from './js/favorites.js';
 import { openVForm, closeVForm, saveVForm, delV, pickIcon, toggleVFuel, onVehiclesChange } from './js/vehicles.js';
-import { openSettings, closeSettings, onDefaultRadius, onMaxAge, onTheme, onDataSaver, onNavApp, onMapStyle, applyTheme, exportData, importData, onImportFile, resetAll, refreshData, refreshEvery, scheduleRefresh, syncFooter } from './js/settings.js';
+import { openSettings, closeSettings, onDefaultRadius, onMaxAge, onTheme, onDataSaver, onNavApp, onMapStyle, onTripPref, applyTheme, exportData, importData, onImportFile, resetAll, refreshData, refreshEvery, scheduleRefresh, syncFooter } from './js/settings.js';
 import { openGoSheet, onGoApp } from './js/directions.js';
 import { closeDialog, topDialog, trapFocus } from './js/dialog.js';
 import { showMapNow } from './js/map.js';
+import { renderTripForm, renderTrip, renderHighwayForm, renderHighway, renderHighwayList, onTripInput, pickPlace, pickFirstPlace, useMyPosition, swapPlaces, submitTrip, detectHighway, setHwOrigin, onTripEntry, onTripLiters, setTripView, retryTrip, rerenderTrip, recalcFromHere, leaveTrip, openTripSettings, homeHighwayBanner } from './js/tripview.js';
 
 applyTheme();
 
@@ -32,11 +33,12 @@ function renderHome(tab) {
     $('onboard').classList.toggle('hidden', prefs.welcomed);
     $('home-filters').innerHTML = fuelChips();
     if ($('sinput').value.trim()) doSearch(); else { $('sresults').innerHTML = ''; renderRecent(); }
+    homeHighwayBanner();
   } else if (tab === 'explorer') renderExplorer();
   else renderFavs();
 }
-registerViews({ home: renderHome, station: renderStation, near: renderNear, zone: renderZone });
-onScreenChange(() => closeAllDialogs());
+registerViews({ home: renderHome, station: renderStation, near: renderNear, zone: renderZone, tripform: renderTripForm, trip: renderTrip, hwform: renderHighwayForm, highway: renderHighway });
+onScreenChange(() => { closeAllDialogs(); leaveTrip(); });
 
 // Filtres carburants / véhicule : la vue courante est redessinée (défilement conservé).
 onFiltersChange(() => rerender());
@@ -56,8 +58,18 @@ const CLICK = {
   'vehicle': el => toggleVehicle(d(el).id),
   'more': el => {
     if (d(el).list === 'explore') { state.expLimit = (state.expLimit || 40) + 40; renderRanking(); }
-    else { state.listLimit = (state.listLimit || 40) + 40; if (d(el).list === 'near') rerenderNearList(); else rerender(); }
+    else { state.listLimit = (state.listLimit || 40) + 40; if (d(el).list === 'near') rerenderNearList(); else if (d(el).list === 'trip') rerenderTrip(); else rerender(); }
   },
+  'trip-pick': el => pickPlace(el),
+  'trip-me': () => useMyPosition(),
+  'trip-swap': () => swapPlaces(),
+  'trip-go': () => submitTrip(),
+  'trip-view': el => setTripView(d(el).v),
+  'trip-retry': () => retryTrip(),
+  'trip-recalc': () => recalcFromHere(),
+  'trip-settings': () => openTripSettings(),
+  'hw-detect': () => detectHighway(),
+  'hw-origin': el => setHwOrigin(d(el).v),
   'fav-current': () => toggleCurrent(),
   'fav-place': el => togglePlace(+d(el).lat, +d(el).lon, d(el).name),
   'fav-remove': el => removeFav(+d(el).i),
@@ -89,6 +101,8 @@ const CLICK = {
 };
 const CHANGE = {
   'sort': el => { state.sortFuel = el.value; state.listLimit = 0; if (state.route?.view === 'near') rerenderNearList(); else rerender(); },
+  'trip-entry': el => onTripEntry(el),
+  'trip-pref': el => onTripPref(el),
   'exp': el => onExploreChange(el),
   'exp-rank': el => { state.sortFuel = el.value; state.expLimit = 0; renderRanking(); },
   'hist-cmp': el => histSet('cmp', el.checked),
@@ -101,6 +115,9 @@ const CHANGE = {
 };
 const INPUT = {
   'search': () => onSearchInput(),
+  'trip-q': el => onTripInput(el),
+  'trip-liters': el => onTripLiters(el),
+  'hw-q': () => renderHighwayList(),
   'radius': el => onRadiusInput(el),
   'default-radius': el => onDefaultRadius(el)
 };
@@ -143,6 +160,8 @@ document.addEventListener('keydown', e => {
   if (e.key === '/' && !e.target.closest('input, textarea, select') && state.route?.view === 'home' && state.route.tab === 'recherche') { e.preventDefault(); $('sinput').focus(); }
 });
 $('sinput').addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); clearTimeout(state.searchT); doSearch(); } });
+// Saisie d'un trajet : Entrée retient la première suggestion.
+document.addEventListener('keydown', e => { if (e.key === 'Enter' && e.target.matches?.('[data-input="trip-q"]')) { e.preventDefault(); pickFirstPlace(); } });
 
 // Retour sur l'appli après une pause : revalider les prix (requête conditionnelle, ~0 octet si inchangés).
 document.addEventListener('visibilitychange', () => {

@@ -924,14 +924,19 @@ def restore_store(store_dir):
 
 def run_history_phase():
     """Phase historique du build : ne fait jamais echouer la generation du site."""
+    from . import sources
+
     if not HISTORY_ENABLED:
         log.info("Historique desactive (CARBUWEB_HISTORY=0).")
         return
     try:
-        update_history(HISTORY_DIR)
-    except Exception:  # noqa: BLE001
+        store = update_history(HISTORY_DIR)
+        m = getattr(store, "manifest", None) or {}
+        sources.record("historique", "ok", f"{m.get('stations', 0)} stations, {m.get('records', 0)} relevés")
+    except Exception as exc:  # noqa: BLE001
         log.exception("Historique : mise a jour abandonnee, le site est publie avec l'historique precedent.")
         restore_store(HISTORY_DIR)
+        sources.record("historique", "fallback", f"Mise à jour impossible ({exc}) : historique précédent publié")
     try:
         publish_history(HISTORY_DIR)
     except Exception:  # noqa: BLE001

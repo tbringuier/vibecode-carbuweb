@@ -2,7 +2,8 @@
 //
 // Deux fichiers (voir pipeline/export.py, format v3) :
 //   data.json            prix + ruptures (~160 Ko gzip), revalidé à chaque rafraîchissement ;
-//   stations.<hash>.json stations (nom, adresse, coordonnées), nom figé par contenu, en cache HTTP.
+//   stations.<hash>.json stations (nom, adresse, coordonnées, stations d'autoroute), nom figé par contenu ;
+//   roads.<hash>.json    sorties, péages, autoroutes (référencé par data.json, chargé par roads.js à la demande).
 // Les requêtes sont conditionnelles (ETag) : un rafraîchissement sans nouveauté coûte ~0 octet.
 import { state, prefs, FUELS } from './state.js';
 import { norm, titleCase } from './helpers.js';
@@ -43,7 +44,7 @@ export async function loadData() {
 // ---------------------------------------------------------------------------
 // Hydratation : tableaux compacts -> objets station
 // ---------------------------------------------------------------------------
-// station = { id, name, brand, osm, addr, city, cp, dept, deptCode, region, lat, lon,
+// station = { id, name, brand, osm, addr, city, cp, dept, deptCode, region, lat, lon, hw (autoroute),
 //             fuels: {Gazole: {p: 1.789, t: ms}}, rupt: {E85: jour} | null }
 
 function hydrate(sd, live) {
@@ -52,6 +53,7 @@ function hydrate(sd, live) {
   const byRegion = new Map(regions.map(r => [r, []]));
   const fuelNames = sd.fuels.map(f => (FUELS.includes(f) ? f : null));
   const t0 = live.t0 * 60000;
+  const hw = new Set(sd.a || []);
   const list = new Array(sd.s.length);
   const byId = new Map();
   for (let i = 0; i < sd.s.length; i++) {
@@ -62,7 +64,7 @@ function hydrate(sd, live) {
     const s = {
       id, brand, osm, cp, lat, lon, addr: titleCase(addr), city: c,
       name: brand || `Station · ${c || 'inconnue'}`,
-      dept: d.name, deptCode: d.code, region: d.region,
+      dept: d.name, deptCode: d.code, region: d.region, hw: hw.has(i),
       fuels: {}, rupt: null
     };
     const p = live.p[i] || [];
@@ -79,6 +81,8 @@ function hydrate(sd, live) {
   }
   return {
     built: live.built, updated: live.updated, updatedLabel: live.updated_label,
+    roads: typeof live.roads === 'string' && /^roads\.[0-9a-f]+\.json$/.test(live.roads) ? live.roads : null,
+    sources: Array.isArray(live.sources) ? live.sources : [],
     list, byId, depts: depts.filter(d => d.stations.length), byRegion,
     regions: regions.filter(r => byRegion.get(r)?.length)
   };
