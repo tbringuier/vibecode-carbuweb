@@ -6,19 +6,19 @@ import { $, E, ICON, notice, loader, fmtEur2, fmtEurSigned, fmtRoadKm, fmtMin, c
 import { fuelChips } from './filters.js';
 import { sortFuelFor, markersFor } from './lists.js';
 import { ptag, classFor } from './prices.js';
-import { mapSlot, renderMap } from './map.js';
+import { mapSlot, renderMap, mapFocus, mapFitAll } from './map.js';
 import { go, setHeader, setTitle, shareBtn, tripHash, highwayHash, nearHash } from './navigation.js';
-import { route as ignRoute, motorwaysNear } from './ign.js';
+import { route as ignRoute, motorwaysNear, TIMEOUT } from './ign.js';
 import { loadRoads, routeToll, entryCandidates, startsOnToll, tollEvents } from './roads.js';
-import { analyze, evaluate, estimateExitTolls, ranked, bestNoDetour, bestAire, realTargets, detourEnds, applyReal, progressOf } from './trip.js';
-import { simplify, timeAt, sections } from './geo.js';
+import { analyze, evaluate, estimateExitTolls, ranked, considered, representatives, bestNoDetour, bestAire, realPlan, detourEnds, applyReal, progressOf } from './trip.js';
+import { simplify, timeAt, sections, pointAt, stepAt } from './geo.js';
 import { sampleMotion, compassHeading, pickCarriageway, directionTo, watchPosition, stopWatch, MOVING_KMH } from './gps.js';
 import { markLive } from './sources.js';
 import { openSettings } from './settings.js';
 import { recentTripRow } from './search.js';
 
 const ME = 'Ma position';
-const REAL_MAX = 40;            // vrais détours calculés au plus par trajet (~0,5 s chacun)
+const REAL_MAX = 150;           // vrais détours calculés au plus par trajet (~0,5 s chacun)
 const LIVE_PAINT_MS = 8000;     // suivi en direct : redessin au plus toutes les 8 s
 const placeLabel = p => (p.label === ME ? ME : titleCase(p.label));
 
@@ -95,7 +95,8 @@ async function suggest(k, q) {
   let osm = [];
   try {
     if (!geoCache.has(n)) {
-      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&countrycodes=fr&limit=5&accept-language=fr`, { signal: ac.signal });
+      const tm = setTimeout(() => ac.abort(), 8000);   // Nominatim lent : les villes locales suffisent
+      const r = await fetch(`https://nominatim.openstreetmap.org/search?format=jsonv2&q=${encodeURIComponent(q)}&countrycodes=fr&limit=5&accept-language=fr`, { signal: ac.signal }).finally(() => clearTimeout(tm));
       markLive('nominatim', r.ok, r.ok ? '' : `HTTP ${r.status}`);
       if (r.ok) geoCache.set(n, await r.json());
     }
@@ -103,7 +104,11 @@ async function suggest(k, q) {
       const name = (p.name || p.display_name.split(',')[0]).trim();
       return opt({ lat: +(+p.lat).toFixed(5), lon: +(+p.lon).toFixed(5), label: name }, p.display_name.split(',').slice(1, -2).join(',').trim());
     });
-  } catch (e) { if (e.name === 'AbortError') return; markLive('nominatim', false, e.message); }
+  } catch (e) {
+    if (e.name === 'AbortError' && qAC !== ac) return;   // nouvelle saisie : réponse périmée
+    markLive('nominatim', false, e.name === 'AbortError' ? 'Délai dépassé' : e.message);
+  }
+  if (qAC !== ac) return;
   paint(osm, false);
 }
 export function pickPlace(el) {
@@ -258,6 +263,11 @@ export async function homeHighwayBanner() {
 // ---------------------------------------------------------------------------
 // Résultats (#t/… et #a/…)
 // ---------------------------------------------------------------------------
+//
+// Déroulé : tracé rapide (bdtopo-osrm, ~1 s) affiché tout de suite, puis tracé détaillé (bdtopo-pgr :
+// autoroutes, sections payantes) qui le remplace ; ensuite, balayage des vrais détours sur tout le trajet
+// (realPlan) avec barre de progression. Survoler une station montre le trajet avec cette étape sur la
+// carte ; la choisir (clic) cadre l'étape et propose « Y aller », le trajet complet avec l'étape, la fiche.
 
 export const renderTrip = r => renderResults(r);
 export const renderHighway = r => renderResults(r);
@@ -269,9 +279,14 @@ function renderResults(r) {
   let t = state.trip;
   if (t?.key !== key) {
     leaveTrip();
-    t = state.trip = { key, r, mode: r.view === 'trip' ? 'trip' : 'hw', status: 'loading', route: null, roads: null, vias: new Map(), failed: new Set(), from: 0, react: 0, live: isLive(r), off: 0, realBusy: false, realN: 0 };
+    t = state.trip = {
+      key, r, mode: r.view === 'trip' ? 'trip' : 'hw', status: 'loading', phase: 'roads', route: null, precise: false, final: false,
+      roads: null, vias: new Map(), directs: new Map(), failed: new Set(), inflight: new Map(), from: 0, react: 0, live: isLive(r), off: 0,
+      realBusy: false, realN: 0, planLeft: 0
+    };
     state.tripView = t.mode === 'hw' ? 'line' : 'rank';
     state.tripLiters = null;
+    state.tripSel = null;
     if (t.live && state.motion && Date.now() - state.motion.t < 120000) t.react = reactKm(state.motion.speed);
     compute(t);
   }
@@ -287,6 +302,7 @@ function renderResults(r) {
         <button type="button" class="chip chip-ghost trip-set" data-act="trip-settings">Détour ≤ ${prefs.trip.detour} min · ${prefs.trip.horizon ? `horizon ${fmtMin(prefs.trip.horizon)}` : 'tout le trajet'}</button>
       </div>
     </div>
+    <div id="trip-prog" class="trip-prog" aria-live="polite"></div>
     <div id="trip-sum"></div>
     <div id="trip-best"></div>
     <div id="trip-tabs" class="seg trip-tabs" role="group" aria-label="Présentation">
@@ -317,39 +333,74 @@ function header(t) {
 }
 
 const reactKm = kmh => Math.max(1.5, (kmh || 0) / 60);   // ~1 min de réaction à la vitesse actuelle
+const onScreen = t => state.trip === t && state.route && JSON.stringify(state.route) === t.key;
 
 async function compute(t) {
   const my = ++state.tripReq;
   t.ac = new AbortController();
-  const r = t.r;
+  const r = t.r, signal = t.ac.signal;
   try {
-    const roads = await loadRoads();
+    paintProgress(t);
+    // Données autoroutes : attendues 8 s au plus (le mode autoroute en a besoin) ; un trajet A → B
+    // démarre sans elles et les intègre à leur arrivée (sorties, péages).
+    const roadsP = loadRoads();
+    const roads = t.mode === 'hw' ? await roadsP : await Promise.race([roadsP, new Promise(res => setTimeout(() => res(undefined), 8000))]);
     if (my !== state.tripReq) return;
-    t.roads = roads;
+    t.roads = roads || null;
+    if (roads === undefined) roadsP.then(rd => { if (rd && my === state.tripReq && !t.roads) { t.roads = rd; if (t.route) { tollSetup(t); schedulePaint(t); } } });
     let pts;
     if (t.mode === 'trip') pts = [r.a, r.b];
     else {
       const hw = roads?.highway(r.ref);
       if (!hw) throw Object.assign(new Error(roads ? `L’autoroute ${r.ref} n’est pas dans la liste.` : 'Les données autoroutes sont indisponibles.'), { kind: 'data' });
       pts = [r.from || (r.dir ? hw.a : hw.b), r.dir ? hw.b : hw.a];
-      if (state.route?.view === 'highway') header(t);
+      if (onScreen(t)) header(t);
     }
+    t.phase = 'route';
     paint(t);
-    t.route = await ignRoute(pts, { signal: t.ac.signal });
+    // Les deux demandes partent ensemble (file IGN : la rapide d'abord).
+    const fastP = ignRoute(pts, { signal, resources: ['bdtopo-osrm'] }).catch(e => e);
+    const fullP = ignRoute(pts, { signal, resources: ['bdtopo-pgr'] }).catch(e => e);
+    const fast = await fastP;
     if (my !== state.tripReq) return;
-    tollSetup(t);
-    t.status = 'ready';
-    analysis(t);
-    if (t.mode === 'trip' && r.a.label !== ME) pushRecent({ t: 't', a: r.a, b: r.b });
-    if (t.mode === 'hw') pushRecent({ t: 'a', ref: r.ref, dir: r.dir });
-    if (state.route && JSON.stringify(state.route) === t.key) { header(t); paint(t); }
-    if (t.live) startLive(t);
-    refineReal(t, my);
+    if (fast?.lat && !t.route) { t.route = fast; ready(t, my, false); }
+    t.phase = 'precise';
+    paintProgress(t);
+    let full = await fullP;
+    if (my !== state.tripReq) return;
+    // Moteur détaillé sans chemin (départ en zone piétonne, point mal accroché) : nouvel essai depuis les
+    // extrémités du tracé rapide, qui sont sur une route ouverte aux voitures.
+    if (!full?.lat && t.route && full?.kind !== 'network') {
+      const a = { lat: t.route.lat[0], lon: t.route.lon[0] }, z = { lat: t.route.lat.at(-1), lon: t.route.lon.at(-1) };
+      full = await ignRoute([a, z], { signal, resources: ['bdtopo-pgr'] }).catch(e => e);
+      if (my !== state.tripReq) return;
+    }
+    if (!full?.lat && !t.route) full = await ignRoute(pts, { signal, resources: ['bdtopo-valhalla'] });
+    if (full?.lat) t.route = full;
+    if (!t.route) throw (full instanceof Error ? full : fast);
+    t.precise = t.route.resource === 'bdtopo-pgr';
+    ready(t, my, true);
   } catch (e) {
-    if (e.name === 'AbortError' || my !== state.tripReq) return;
+    if (e?.name === 'AbortError' || my !== state.tripReq) return;
     t.status = 'error'; t.err = e;
     paint(t);
   }
+}
+
+// Tracé disponible (rapide ou définitif) : péage, analyse, affichage ; au définitif, vrais détours.
+function ready(t, my, final) {
+  tollSetup(t);
+  t.status = 'ready';
+  t.final = final;
+  t.vias.clear(); t.directs.clear();   // (aucun détour n'est calculé avant le tracé définitif)
+  analysis(t);
+  if (onScreen(t)) { header(t); paint(t); }
+  if (!final) return;
+  const r = t.r;
+  if (t.mode === 'trip' && r.a.label !== ME) pushRecent({ t: 't', a: r.a, b: r.b });
+  if (t.mode === 'hw') pushRecent({ t: 'a', ref: r.ref, dir: r.dir });
+  if (t.live) startLive(t);
+  refineReal(t, my);
 }
 
 // Péage du trajet (gare d'entrée estimée si le départ est déjà sur une section payante).
@@ -389,44 +440,78 @@ function analysis(t) {
   return an;
 }
 const viaKey = c => `${c.s.id}|${c.exit ? c.exit.j.i : 'r'}`;
+const candByKey = (t, k) => (k && t?.an ? t.an.cands.find(c => viaKey(c) === k) || null : null);
 
-// Vrais détours : les meilleures stations d'abord, une requête à la fois (file IGN).
+// Vrai détour d'une station (point avant la sortie → station → point après le retour), une seule
+// requête à la fois par station ; `priority` : station survolée ou choisie, avant le balayage.
+function evalVia(t, c, priority = false) {
+  const k = viaKey(c);
+  if (t.vias.has(k)) return Promise.resolve(true);
+  if (t.failed.has(k)) return Promise.resolve(false);
+  if (t.inflight.has(k)) return t.inflight.get(k);
+  const ends = detourEnds(t.an, c);
+  const p = (async () => {
+    try {
+      const via = await ignRoute([ends.p1, { lat: c.s.lat, lon: c.s.lon }, ends.p2], { signal: t.ac.signal, priority, timeout: TIMEOUT.detour });
+      // Trajet direct de référence, même moteur, partagé entre stations voisines.
+      const dk = `${ends.key}|${via.resource}`;
+      if (!t.directs.has(dk)) t.directs.set(dk, ignRoute([ends.p1, ends.p2], { signal: t.ac.signal, resources: [via.resource], priority, timeout: TIMEOUT.detour }));
+      let direct;
+      try { direct = await t.directs.get(dk); } catch (e) { t.directs.delete(dk); throw e; }
+      t.vias.set(k, { via, ends, direct });
+      t.realN++;
+      t.realErr = null;
+      return true;
+    } catch (e) {
+      if (e?.name === 'AbortError') throw e;
+      t.failed.add(k);
+      if (e?.kind === 'network') t.realErr = 'Service de l’IGN injoignable : détours estimés.';
+      if (e?.kind === 'timeout') t.slow = (t.slow || 0) + 1;
+      return false;
+    } finally { t.inflight.delete(k); }
+  })();
+  t.inflight.set(k, p);
+  return p;
+}
+
+// Balayage de tout le trajet : les meilleures d'abord, puis la meilleure de chaque sortie et de chaque
+// tranche de 10 km dans l'ordre du trajet ; nouveau plan toutes les 10 évaluations (le classement bouge).
 async function refineReal(t, my) {
-  if (t.realBusy) return;
+  if (t.realBusy || !t.final) return;
   t.realBusy = true;
+  t.realErr = null;   // nouvelle tentative (réseau revenu, suivi en direct)
+  paintProgress(t);
   try {
-    for (let guard = 0; guard < 6; guard++) {
+    for (let round = 0; round < 20; round++) {
       if (my !== state.tripReq || !t.an) return;
-      const todo = realTargets(t.an, 8).filter(c => !t.vias.has(viaKey(c)) && !t.failed.has(viaKey(c))).slice(0, 12);
-      if (!todo.length || t.realN >= REAL_MAX) break;
-      for (const c of todo) {
-        if (my !== state.tripReq || t.realN >= REAL_MAX) return;
-        const ends = detourEnds(t.an, c), k = viaKey(c);
-        try {
-          const via = await ignRoute([ends.p1, { lat: c.s.lat, lon: c.s.lon }, ends.p2], { signal: t.ac.signal });
-          let direct = null;
-          if (via.resource !== t.route.resource) direct = await ignRoute([ends.p1, ends.p2], { signal: t.ac.signal, resources: [via.resource] });
-          t.vias.set(k, { via, ends, direct });
-          t.realN++;
-        } catch (e) {
-          if (e.name === 'AbortError') return;
-          t.failed.add(k);
-          if (e.kind === 'network') { t.realErr = 'Service de l’IGN injoignable : détours estimés.'; schedulePaint(t); return; }
-        }
+      const done = c => t.vias.has(viaKey(c)) || t.failed.has(viaKey(c));
+      const plan = realPlan(t.an, { done });
+      t.planLeft = plan.length;
+      // Économie de données : balayage limité (~5 Ko par détour).
+      const max = prefs.dataSaver ? 30 : REAL_MAX;
+      if (!plan.length || t.realN >= max) break;
+      for (const c of plan.slice(0, 10)) {
+        if (my !== state.tripReq || t.realN >= max) return;
+        await evalVia(t, c);
+        t.planLeft = Math.max(0, t.planLeft - 1);
         schedulePaint(t);
+        if (t.realErr) return;
       }
       analysis(t);
     }
-  } finally { t.realBusy = false; schedulePaint(t); }
+  } catch (e) {
+    if (e?.name !== 'AbortError') console.warn('détours', e);
+  } finally { t.realBusy = false; t.planLeft = 0; schedulePaint(t); }
 }
 let paintT = null;
 function schedulePaint(t) { clearTimeout(paintT); paintT = setTimeout(() => { if (state.trip === t) paintResults(t); }, 350); }
 
-// Redessine tout l'écran de résultats (hors barre d'outils : le focus de la saisie est conservé).
+// Redessine l'écran de résultats (hors barre d'outils : le focus de la saisie est conservé).
 function paint(t) {
   if (state.trip !== t || !$('trip-list')) return;
+  paintProgress(t);
   if (t.status === 'loading') {
-    $('trip-list').innerHTML = loader(t.route ? 'Analyse des stations…' : 'Calcul de l’itinéraire (IGN)…');
+    $('trip-list').innerHTML = loader(t.phase === 'roads' ? 'Chargement des sorties et des péages…' : 'Calcul de l’itinéraire (IGN)…');
     return;
   }
   if (t.status === 'error') {
@@ -438,7 +523,7 @@ function paint(t) {
   }
   paintResults(t);
 }
-export function rerenderTrip() { const t = state.trip; if (t?.route) { $('trip-liters') && paintResults(t); } }
+export function rerenderTrip() { const t = state.trip; if (t?.route && $('trip-list')) paintResults(t); }
 export function onTripLiters(el) {
   const v = parseInt(el.value, 10);
   state.tripLiters = Number.isFinite(v) && v >= 1 && v <= 999 ? v : null;
@@ -455,16 +540,49 @@ export function retryTrip() { if (state.trip) { const r = state.trip.r; state.tr
 function paintResults(t) {
   if (state.trip !== t || !t.route || !$('trip-list')) return;
   const an = analysis(t);
+  paintProgress(t);
   paintSummary(t, an);
   paintBest(t, an);
   paintList(t, an);
-  const fuel = an.fuel;
-  const shown = ranked(an).slice(0, 80);
-  const markers = markersFor(shown.map(c => ({ s: c.s, p: c.price, dist: c.d })), fuel);
+  // Carte : représentants de tout le trajet (pastilles) + stations considérées au-delà du détour (points gris).
+  const reps = representatives(an).sort((x, y) => x.cost - y.cost);
+  const markers = markersFor(reps.map(c => ({ s: c.s, p: c.price, dist: c.d })), an.fuel, 400)
+    .concat(considered(an).slice(0, 300).map(c => ({ lat: c.s.lat, lon: c.s.lon, id: c.s.id, label: c.s.name, sub: `${c.s.addr}, ${c.s.city} · détour estimé ${fmtMin(c.det.min)}`, price: c.price, fuel: an.fuel, far: true })));
   const line = simplify(t.route.lat.map((la, i) => [la, t.route.lon[i]]), 0.04);
   const pa = { lat: t.route.lat[0], lon: t.route.lon[0], label: t.mode === 'trip' ? placeLabel(t.r.a) : (t.r.from ? placeLabel(t.r.from) : 'Début') };
   const pb = { lat: t.route.lat.at(-1), lon: t.route.lon.at(-1), label: t.mode === 'trip' ? placeLabel(t.r.b) : 'Fin de l’autoroute' };
-  renderMap('trip-map', markers, { line, ends: [pa, pb], me: t.live && t.me ? t.me : null });
+  renderMap('trip-map', markers, { line, ends: [pa, pb], me: t.live && t.me ? t.me : null, key: `${t.key}|${t.route.resource}` });
+  if (state.tripSel) showStop(t, state.tripSel, null);
+}
+
+// Barre de progression + bande « tout le trajet » : chaque station accessible est un trait, vert une fois
+// son vrai détour calculé ; les sections d'autoroute sont ombrées ; la position suivie est marquée.
+function paintProgress(t) {
+  const box = $('trip-prog');
+  if (!box || state.trip !== t) return;
+  if (t.status === 'error') { box.innerHTML = ''; return; }
+  let label = '', value = null, max = null;
+  if (!t.route) label = t.phase === 'roads' ? 'Chargement des sorties et des péages…' : 'Calcul de l’itinéraire (IGN)…';
+  else if (!t.final) label = 'Trajet affiché · calcul détaillé (autoroutes, péages) en cours…';
+  else if (t.realBusy) { label = 'Évaluation des vrais détours sur tout le trajet'; value = t.realN; max = t.realN + t.planLeft; }
+  const busy = !!label;
+  let strip = '';
+  if (t.route && t.an) {
+    const end = t.route.cum.at(-1) || 1, X = s => (Math.max(0, Math.min(end, s)) / end * 1000).toFixed(1);
+    const hw = sections(t.route, st => st.hw).map(sec => `<rect class="tp-hw" x="${X(sec.s0)}" y="5" width="${Math.max(1, X(sec.s1) - X(sec.s0)).toFixed(1)}" height="8"/>`).join('');
+    const ticks = t.an.cands.filter(c => c.within).map(c => `<rect class="tp-t${c.det?.real ? ' is-real' : ''}" x="${X(c.at)}" y="${c.det?.real ? 1 : 3}" width="3" height="${c.det?.real ? 16 : 12}"/>`).join('');
+    const span = t.an.s1 > t.an.s0 ? `<rect class="tp-range" x="${X(t.an.s0)}" y="0" width="${Math.max(1, X(t.an.s1) - X(t.an.s0)).toFixed(1)}" height="18"/>` : '';
+    const me = t.from > 0.1 ? `<rect class="tp-me" x="${X(t.from)}" y="0" width="4" height="18"/>` : '';
+    const nReal = t.an.cands.filter(c => c.det?.real).length, nIn = t.an.cands.filter(c => c.within).length;
+    strip = `<svg class="tp-strip" viewBox="0 0 1003 18" preserveAspectRatio="none" role="img" aria-label="Stations accessibles le long du trajet : ${nIn}, dont ${nReal} au détour vérifié">${span}<rect class="tp-bg" x="0" y="8" width="1003" height="2"/>${hw}${ticks}${me}</svg>
+      <div class="tp-ax"><span>Départ</span><span class="tp-leg"><span class="tp-k tp-k-t" aria-hidden="true"></span>détour estimé <span class="tp-k tp-k-r" aria-hidden="true"></span>détour vérifié <span class="tp-k tp-k-hw" aria-hidden="true"></span>autoroute</span><span>${t.mode === 'trip' ? 'Arrivée' : 'Fin'} · ${fmtRoadKm(end)}</span></div>`;
+  }
+  const done = t.final && !busy ? `<span class="tp-l">✓ Trajet couvert de bout en bout · ${plural(t.realN, 'détour vérifié', 'détours vérifiés')} par l’IGN (les meilleures stations, puis la meilleure de chaque sortie et de chaque tranche de 10 km)</span>` : '';
+  box.innerHTML = `<div class="tp${busy ? ' is-busy' : ''}">
+      ${busy ? `<div class="tp-h"><span class="tp-l">${E(label)}</span>${max ? `<span class="tp-n">${value} / ${max}</span>` : ''}</div>
+      <progress class="tp-bar"${max ? ` max="${max}" value="${value}"` : ''} aria-label="${E(label)}"></progress>` : done ? `<div class="tp-h">${done}</div>` : ''}
+      ${strip}
+    </div>`;
 }
 
 function paintSummary(t, an) {
@@ -472,56 +590,39 @@ function paintSummary(t, an) {
   const route = t.route, P = tripParams();
   const left = route.km - an.from, leftMin = route.min * (1 - timeAt(route, an.from) / Math.max(1e-6, route.tm.at(-1)));
   const notes = [];
-  if (route.resource !== 'bdtopo-pgr') notes.push('Calcul détaillé de l’IGN indisponible : autoroutes reconnues par leur nom, péage non calculé.');
+  if (t.final && route.resource !== 'bdtopo-pgr') notes.push('Calcul détaillé de l’IGN indisponible : autoroutes reconnues par leur nom, péage non calculé.');
   if (!t.roads) notes.push('Données autoroutes indisponibles : sorties et péages non pris en compte.');
   else if (!t.roads.hasJunctions) notes.push('Sorties d’autoroute indisponibles : détours estimés.');
   if (t.realErr) notes.push(t.realErr);
-  const pending = realTargets(an, 8).filter(c => !t.vias.has(viaKey(c)) && !t.failed.has(viaKey(c))).length;
-  const real = an.cands.filter(c => c.det?.real).length;
   let toll = '';
   const bt = t.baseToll;
   if (!t.roads?.hasTolls) toll = '<span class="ts-k">Péage</span> tarifs indisponibles';
+  else if (!t.final) toll = '<span class="ts-k">Péage</span> calcul en cours…';
   else if (route.resource !== 'bdtopo-pgr') toll = '<span class="ts-k">Péage</span> non calculé';
   else if (!bt.parts.length) toll = '<span class="ts-k">Péage</span> aucun';
   else {
     const det = bt.parts.map(p => `<li>${p.gate ? `Barrière ${E(p.gate.label)}` : `${p.from ? E(p.from.label) : 'Entrée inconnue'} → ${E(p.to.label)}`} : <b>${p.price == null ? 'tarif inconnu' : fmtEur2(p.price)}</b></li>`).join('');
-    toll = `<details class="ts-toll"><summary><span class="ts-k">Péage ${E(TOLL_CLASSES[P.cls].split(' (')[0].toLowerCase())}</span> ${bt.known ? `<b>${fmtEur2(bt.total)}</b>` : `<b>${bt.total ? `au moins ${fmtEur2(bt.total)}` : 'inconnu'}</b>`}</summary><ul>${det}</ul>${bt.missing.length ? `<p class="ts-miss">Tarif manquant : ${E(bt.missing.join(', '))}. Réseaux couverts : ASF, APRR, AREA, Cofiroute.</p>` : ''}<p class="ts-src">Tarifs ${E(t.roads.tolls?.year || '')} : OpenTollData (ODbL) et data.gouv.fr (APRR / AREA).</p></details>`;
+    toll = `<details class="ts-toll"${state.tripOpen.toll ? ' open' : ''}><summary data-act="trip-open" data-k="toll"><span class="ts-k">Péage ${E(TOLL_CLASSES[P.cls].split(' (')[0].toLowerCase())}</span> ${bt.known ? `<b>${fmtEur2(bt.total)}</b>` : `<b>${bt.total ? `au moins ${fmtEur2(bt.total)}` : 'inconnu'}</b>`}</summary><ul>${det}</ul>${bt.missing.length ? `<p class="ts-miss">Tarif manquant : ${E(bt.missing.join(', '))}. Réseaux couverts : ASF, APRR, AREA, Cofiroute.</p>` : ''}<p class="ts-src">Tarifs ${E(t.roads.tolls?.year || '')} : OpenTollData (ODbL) et data.gouv.fr (APRR / AREA).</p></details>`;
   }
   const entry = t.entryCands?.length ? `<div class="ts-entry"><label class="sort-l" for="trip-entry">Entrée sur la section payante${t.entryGuessed ? ' (estimée)' : ''}</label><select id="trip-entry" class="inp inp-sm" data-change="trip-entry">${t.entryCands.map(c => `<option value="${c.gate.i}"${c.gate === t.entry ? ' selected' : ''}>${E(c.gate.label)} (${fmtRoadKm(c.d)})</option>`).join('')}</select></div>` : '';
+  const nIn = an.cands.filter(c => c.within).length, nFar = an.cands.length - nIn;
   box.innerHTML = `<div class="card trip-sum">
       <div class="ts-row"><span><span class="ts-k">${an.from > 0.2 ? 'Reste' : 'Trajet'}</span> <b>${fmtRoadKm(left)}</b> · ${fmtMin(leftMin)}</span><span>${toll}</span></div>
       ${entry}
-      <p class="ts-meta">${plural(an.cands.filter(c => c.within).length, 'station accessible', 'stations accessibles')} (détour ≤ ${an.detourMax} min${prefs.trip.horizon ? `, dans les ${fmtMin(prefs.trip.horizon)}` : ''}) · ${real ? `${plural(real, 'détour réel calculé', 'détours réels calculés')}` : 'détours estimés'}${pending && t.realBusy ? ` · calcul en cours…` : ''}</p>
+      <p class="ts-meta">${plural(nIn, 'station accessible', 'stations accessibles')} sur tout le trajet (détour ≤ ${an.detourMax} min${prefs.trip.horizon ? `, dans les ${fmtMin(prefs.trip.horizon)}` : ''}) · ${plural(nFar, 'autre considérée', 'autres considérées')} jusqu’à ${fmtRoadKm(an.corridor)} du trajet</p>
       ${notes.length ? `<p class="ts-note">${notes.map(E).join(' ')}</p>` : ''}
     </div>`;
 }
 
-const detTxt = c => (c.type === 'aire' ? 'sans détour' : `détour ${fmtRoadKm(c.det.km)} · ${fmtMin(c.det.min)}${c.det.real ? '' : ' (estimé)'}`);
+const detTxt = c => (c.type === 'aire' ? 'sans détour'
+  : c.det.km < 0.05 && c.det.min < 0.5 ? `sans détour${c.det.real ? '' : ' (estimé)'}`
+    : `détour ${fmtRoadKm(c.det.km)} · ${fmtMin(c.det.min)}${c.det.real ? '' : ' (estimé)'}`);
 const tollTxt = c => (c.type !== 'exit' ? '' : c.tollKnown ? (c.tollExtra > 0.004 ? `péage en plus ${fmtEur2(c.tollExtra)}${c.tollFrom === 'tariff' && c.exit?.tollEst?.gate ? ` (gare de ${E(c.exit.tollEst.gate.label)})` : ''}` : 'sans péage en plus') : `péage en plus : ${c.tollExtra ? `${fmtEur2(c.tollExtra)} (saisi)` : 'inconnu'}`);
 // Textes bruts : échappés par E() au moment de l'insertion.
 const exitName = ex => `Sortie${ex.ref ? ` ${ex.ref}` : ''}${ex.name ? ` · ${ex.name}` : ex.near ? ` · près de ${titleCase(ex.near)}` : ''}`;
 const typeTxt = c => (c.type === 'aire' ? `Aire · ${c.sure ? 'votre côté' : 'côté à vérifier'}` : c.type === 'exit' ? (c.exit ? exitName(c.exit) : 'Hors autoroute') : 'Sur le trajet');
 const whereTxt = (an, c) => `km ${Math.round(c.at - an.from)} · dans ${fmtMin(timeAt(an.route, c.at) - timeAt(an.route, an.from))}`;
-
-function paintBest(t, an) {
-  const box = $('trip-best'); if (!box) return;
-  const rk = ranked(an);
-  if (!rk.length) {
-    box.innerHTML = notice(`Aucune station ${an.fuel} accessible`, `Aucune station ne propose ${E(an.fuel)} avec un détour de moins de ${an.detourMax} min${prefs.trip.horizon ? ` dans les ${fmtMin(prefs.trip.horizon)}` : ''}. <button type="button" class="btn-link" data-act="trip-settings">Élargir le détour</button>`);
-    return;
-  }
-  const best = rk[0], ref = t.mode === 'hw' ? bestAire(an) : bestNoDetour(an);
-  const card = (c, title, extra = '') => `<a class="tb-c${c === best ? ' tb-best' : ''}" href="#s/${encodeURIComponent(c.s.id)}">
-      <span class="tb-t">${title}</span>
-      <span class="tb-n">${E(c.s.name)} <span class="tb-city">${E(c.s.city)}</span></span>
-      <span class="tb-p">${ptag(c.s, an.fuel, c === best ? 'cheap' : '')}</span>
-      <span class="tb-m">${E(typeTxt(c))} · ${whereTxt(an, c)}</span>
-      <span class="tb-m">${detTxt(c)}${tollTxt(c) ? ` · ${tollTxt(c)}` : ''}</span>
-      <span class="tb-cost">Plein ${fmtEur2(c.fill)} · <b>coût réel ${fmtEur2(c.cost)}</b></span>${extra}</a>`;
-  let html = card(best, 'Le plus intéressant', ref && ref !== best ? `<span class="tb-gain">${verdictTxt(ref.cost - best.cost, best, ref)}</span>` : '');
-  if (ref && ref !== best) html += card(ref, t.mode === 'hw' ? 'Sans sortir de l’autoroute' : 'Sans détour');
-  box.innerHTML = `<section class="trip-best" aria-label="Recommandation"><div class="tb-g">${html}</div></section>`;
-}
+const isSel = c => state.tripSel === viaKey(c);
 
 // Verdict « sortir ou pas » : gain net (plein + détour + péage) et seuil de péage si inconnu.
 function verdictTxt(gain, c, ref) {
@@ -534,22 +635,77 @@ function verdictTxt(gain, c, ref) {
   return t;
 }
 
-function paintList(t, an) {
-  const box = $('trip-list'); if (!box) return;
-  if (state.tripView === 'line') { box.innerHTML = lineHtml(t, an); return; }
+// Actions de la station choisie : trajet avec l'étape, Y aller, trajet complet (Google Maps), fiche.
+function stopActions(t, an, c) {
+  const r = t.route, d = c.det;
+  const o = t.live && t.me ? t.me : { lat: r.lat[0], lon: r.lon[0] }, dst = { lat: r.lat.at(-1), lon: r.lon.at(-1) };
+  const ll = p => `${(+p.lat).toFixed(5)},${(+p.lon).toFixed(5)}`;
+  const gm = `https://www.google.com/maps/dir/?api=1&origin=${ll(o)}&destination=${ll(dst)}&waypoints=${ll(c.s)}&travelmode=driving`;
+  const extra = c.type === 'aire' || (d.km < 0.05 && d.min < 0.5) ? 'sans détour' : `+${fmtRoadKm(d.km)} · ${d.min < 0.5 ? 'moins d’une minute' : `+${fmtMin(d.min)}`}${d.real ? '' : ', estimé'}`;
+  const pending = !d.real && c.type !== 'aire' && t.inflight.has(viaKey(c));
+  return `<div class="sa">
+      <p class="sa-sum"><b>Trajet avec cette étape</b> : ${fmtRoadKm(r.km - an.from + d.km)} · ${fmtMin(r.min - timeAt(r, an.from) + d.min)} (${extra})${c.tollExtra > 0.004 ? ` · péage en plus ${fmtEur2(c.tollExtra)}` : ''}${pending ? ' · <span class="sa-wait">calcul du détour exact…</span>' : ''}</p>
+      <div class="sa-btns">
+        <button type="button" class="btn btn-p btn-sm" data-act="go" data-id="${E(c.s.id)}">Y aller</button>
+        <a class="btn btn-sm" href="${E(gm)}" target="_blank" rel="noopener">Trajet complet avec l’étape</a>
+        <a class="btn btn-sm" href="#s/${encodeURIComponent(c.s.id)}">Fiche station</a>
+        <button type="button" class="btn btn-sm btn-g sa-map" data-act="trip-map-view">${ICON.map} Carte</button>
+      </div>
+    </div>`;
+}
+// Station sélectionnable (survol = aperçu sur la carte, clic = étape choisie + actions).
+const stopWrap = (cls, c, inner, t, an) => `<div class="${cls}${isSel(c) ? ' is-sel' : ''}" data-hover="trip-stop" data-k="${E(viaKey(c))}">${inner}${isSel(c) ? stopActions(t, an, c) : ''}</div>`;
+const stopBtn = (cls, c, body) => `<button type="button" class="${cls}" data-act="trip-focus" data-k="${E(viaKey(c))}" aria-expanded="${isSel(c)}" title="${isSel(c) ? 'Masquer l’étape' : 'Voir le trajet avec cette étape'}">${body}</button>`;
+
+function paintBest(t, an) {
+  const box = $('trip-best'); if (!box) return;
   const rk = ranked(an);
-  if (!rk.length) { box.innerHTML = ''; return; }
-  const lim = Math.max(PAGE, state.listLimit || 0), min = Math.min(...rk.map(c => c.price));
-  const rows = rk.slice(0, lim).map((c, i) => `<a class="s-item tr-item" href="#s/${encodeURIComponent(c.s.id)}">
-      <span class="s-rank">${i + 1}</span>
+  if (!rk.length) {
+    box.innerHTML = notice(`Aucune station ${an.fuel} accessible`, `Aucune station ne propose ${E(an.fuel)} avec un détour de moins de ${an.detourMax} min${prefs.trip.horizon ? ` dans les ${fmtMin(prefs.trip.horizon)}` : ''}. <button type="button" class="btn-link" data-act="trip-settings">Élargir le détour</button>`);
+    return;
+  }
+  const best = rk[0], ref = t.mode === 'hw' ? bestAire(an) : bestNoDetour(an);
+  const card = (c, title, extra = '') => stopWrap(`tb-c${c === best ? ' tb-best' : ''}`, c, stopBtn('tb-b', c, `
+      <span class="tb-t">${title}</span>
+      <span class="tb-n">${E(c.s.name)} <span class="tb-city">${E(c.s.city)}</span></span>
+      <span class="tb-p">${ptag(c.s, an.fuel, c === best ? 'cheap' : '')}</span>
+      <span class="tb-m">${E(typeTxt(c))} · ${whereTxt(an, c)}</span>
+      <span class="tb-m">${detTxt(c)}${tollTxt(c) ? ` · ${tollTxt(c)}` : ''}</span>
+      <span class="tb-cost">Plein ${fmtEur2(c.fill)} · <b>coût réel ${fmtEur2(c.cost)}</b></span>${extra}`), t, an);
+  let html = card(best, 'Le plus intéressant', ref && ref !== best ? `<span class="tb-gain">${verdictTxt(ref.cost - best.cost, best, ref)}</span>` : '');
+  if (ref && ref !== best) html += card(ref, t.mode === 'hw' ? 'Sans sortir de l’autoroute' : 'Sans détour');
+  box.innerHTML = `<section class="trip-best" aria-label="Recommandation"><div class="tb-g">${html}</div></section>`;
+}
+
+function rankRow(t, an, c, i, min, best) {
+  return stopWrap('tr-item', c, stopBtn('s-item tr-main', c, `
+      ${i ? `<span class="s-rank">${i}</span>` : ''}
       <span class="s-info"><span class="s-name"><span class="s-name-t">${E(c.s.name)}</span><span class="tr-type tr-${c.type}">${E(typeTxt(c))}</span></span>
         <span class="s-addr">${E(c.s.addr)}${c.s.addr ? ', ' : ''}${E(c.s.cp)} ${E(c.s.city)}</span>
         <span class="s-meta"><span class="tr-at">${whereTxt(an, c)}</span><span class="tr-det${c.det.real ? ' is-real' : ''}">${detTxt(c)}</span>${tollTxt(c) ? `<span class="tr-toll">${tollTxt(c)}</span>` : ''}</span></span>
-      <span class="s-price">${ptag(c.s, an.fuel, classFor(c.price - min))}<span class="tank">coût réel ${fmtEur2(c.cost)}</span>${i ? `<span class="tr-delta">${fmtEurSigned(c.cost - rk[0].cost)}</span>` : ''}</span>
-    </a>`).join('');
+      <span class="s-price">${ptag(c.s, an.fuel, classFor(c.price - min))}<span class="tank">coût réel ${fmtEur2(c.cost)}</span>${best && c !== best ? `<span class="tr-delta">${fmtEurSigned(c.cost - best.cost)}</span>` : ''}</span>`), t, an);
+}
+
+// Étape choisie hors de la partie affichée (le classement bouge pendant le balayage) : encart en tête.
+function pinnedHtml(t, an, shown) {
+  const c = candByKey(t, state.tripSel);
+  if (!c || shown.has(c)) return '';
+  const rk = ranked(an), min = Math.min(...an.cands.map(x => x.price));
+  return `<section class="tr-pin" aria-label="Étape choisie"><h2 class="sec-l">Étape choisie${c.within ? ` · ${rk.indexOf(c) + 1}ᵉ du classement` : ' · au-delà du détour maximum'}</h2><div class="card card-list">${rankRow(t, an, c, 0, min, rk[0])}</div></section>`;
+}
+
+function paintList(t, an) {
+  const box = $('trip-list'); if (!box) return;
+  if (state.tripView === 'line') { box.innerHTML = lineHtml(t, an); return; }
+  const rk = ranked(an), far = considered(an);
+  if (!rk.length && !far.length) { box.innerHTML = ''; return; }
+  const lim = Math.max(PAGE, state.listLimit || 0), min = Math.min(...rk.concat(far).map(c => c.price));
+  const rows = rk.slice(0, lim).map((c, i) => rankRow(t, an, c, i + 1, min, rk[0])).join('');
+  const pin = pinnedHtml(t, an, new Set([...rk.slice(0, lim), ...(state.tripOpen.far ? far.slice(0, 80) : [])]));
   const more = rk.length > lim ? `<button type="button" class="btn btn-more" data-act="more" data-list="trip">Afficher ${Math.min(PAGE, rk.length - lim)} de plus <span class="u-text-muted">(${plural(rk.length - lim, 'restante', 'restantes')})</span></button>` : '';
-  box.innerHTML = `<div class="list-h"><h2 class="sec-l">Classées par coût réel du plein</h2><span class="count">${plural(rk.length, 'station', 'stations')}</span></div><div class="card card-list">${rows}</div>${more}
-    <p class="tr-legend">Coût réel = prix × litres + carburant du détour (consommation ${String(tripParams().conso).replace('.', ',')} L/100) + péage en plus pour sortir et revenir.</p>`;
+  const farHtml = far.length ? `<details class="tr-far"${state.tripOpen.far ? ' open' : ''}><summary data-act="trip-open" data-k="far">${plural(far.length, 'autre station considérée', 'autres stations considérées')} : détour estimé de plus de ${an.detourMax} min</summary><div class="card card-list">${far.slice(0, 80).map(c => rankRow(t, an, c, 0, min, rk[0])).join('')}</div></details>` : '';
+  box.innerHTML = `${pin}<div class="list-h"><h2 class="sec-l">Classées par coût réel du plein</h2><span class="count">${plural(rk.length, 'station', 'stations')} · tout le trajet</span></div>${rk.length ? `<div class="card card-list">${rows}</div>` : ''}${more}${farHtml}
+    <p class="tr-legend">Coût réel = prix × litres + carburant du détour (consommation ${String(tripParams().conso).replace('.', ',')} L/100) + péage en plus pour sortir et revenir. Survolez ou touchez une station pour voir le trajet avec cette étape.</p>`;
 }
 
 // Frise : aires de votre côté, sorties (meilleure station proche), aires d'en face, routes ordinaires.
@@ -564,35 +720,96 @@ function lineHtml(t, an) {
     items.push({ at: ex.s, kind: 'exit', ex, opts });
     opts.forEach(c => seen.add(c));
   }
-  if (t.mode === 'trip') {
-    for (const sec of sections(an.route, st => !st.hw)) {
-      const opts = an.cands.filter(c => c.type === 'route' && c.within && c.at >= sec.s0 && c.at <= sec.s1).sort((x, y) => x.cost - y.cost);
-      if (opts.length) items.push({ at: Math.max(sec.s0, an.s0), kind: 'road', sec, opts });
-    }
-    // Stations hors autoroute sans sortie connue (données sorties absentes).
-    for (const c of an.cands) if (c.type === 'exit' && !c.exit && c.within && !seen.has(c)) items.push({ at: c.at, kind: 'aire', c });
+  // Hors autoroute (et voies express sans sortie connue) : la meilleure par tranche de 10 km.
+  const buckets = new Map();
+  for (const c of an.cands) {
+    if (!c.within || c.type === 'aire' || seen.has(c)) continue;
+    const k = Math.floor(c.at / 10);
+    let b = buckets.get(k); if (!b) buckets.set(k, b = { at: c.at, kind: 'road', opts: [], k });
+    b.opts.push(c); b.at = Math.min(b.at, c.at);
   }
+  for (const b of buckets.values()) { b.opts.sort((x, y) => x.cost - y.cost); items.push(b); }
   items.sort((a, b) => a.at - b.at);
-  if (!items.length) return notice('Rien à afficher sur cette portion', 'Aucune aire ni sortie dans l’horizon choisi.');
+  const shown = new Set();
+  for (const it of items) { if (it.c) shown.add(it.c); (it.opts || []).slice(0, it.kind === 'road' ? 2 : 1).forEach(c => shown.add(c)); }
+  const pin = pinnedHtml(t, an, shown);
+  if (!items.length) return pin + notice('Rien à afficher sur cette portion', 'Aucune aire, sortie ni station dans l’horizon choisi.');
   const fuel = an.fuel;
   const km = it => `<span class="tl-km"><b>km ${Math.round(it.at - an.from)}</b><span>${fmtMin(timeAt(an.route, it.at) - timeAt(an.route, an.from))}</span></span>`;
-  const opt = (c, main) => `<a class="tl-opt${main ? ' is-main' : ''}" href="#s/${encodeURIComponent(c.s.id)}">
+  const opt = (c, main) => stopWrap(`tl-opt${main ? ' is-main' : ''}`, c, stopBtn('tl-opt-b', c, `
       <span class="tl-on"><b>${E(c.s.name)}</b> <span class="u-text-muted">${E(c.s.city)}</span></span>
       <span class="tl-op">${ptag(c.s, fuel, ref && c.cost < ref.cost - 0.05 ? 'cheap' : '')}</span>
       <span class="tl-om">${detTxt(c)}${tollTxt(c) ? ` · ${tollTxt(c)}` : ''} · coût réel ${fmtEur2(c.cost)}</span>
-      ${ref && ref !== c ? `<span class="tl-v ${ref.cost - c.cost > 0.05 ? 'is-ok' : 'is-no'}">${verdictTxt(ref.cost - c.cost, c, ref)}</span>` : ''}
-    </a>`;
+      ${ref && ref !== c ? `<span class="tl-v ${ref.cost - c.cost > 0.05 ? 'is-ok' : 'is-no'}">${verdictTxt(ref.cost - c.cost, c, ref)}</span>` : ''}`), t, an);
   const li = it => {
     if (it.kind === 'aire') return `<li class="tl-i tl-aire">${km(it)}<span class="tl-ico" aria-hidden="true">${ICON.fuel}</span><div class="tl-b"><span class="tl-h">${E(typeTxt(it.c))}</span>${opt(it.c, it.c === ref)}</div></li>`;
     if (it.kind === 'opp') return `<li class="tl-i tl-opp">${km(it)}<span class="tl-ico" aria-hidden="true">${ICON.fuel}</span><div class="tl-b"><span class="tl-h">${E(it.c.s.name)} · de l’autre côté de l’autoroute, inaccessible dans votre sens</span></div></li>`;
-    if (it.kind === 'road') return `<li class="tl-i tl-road">${km(it)}<span class="tl-ico" aria-hidden="true">${ICON.trip}</span><div class="tl-b"><span class="tl-h">Hors autoroute · km ${Math.round(Math.max(it.sec.s0, an.s0) - an.from)} à ${Math.round(it.sec.s1 - an.from)}</span>${it.opts.slice(0, 2).map((c, i) => opt(c, !i)).join('')}${it.opts.length > 2 ? `<span class="tl-more">+ ${plural(it.opts.length - 2, 'autre station', 'autres stations')} (voir « Classement »)</span>` : ''}</div></li>`;
+    if (it.kind === 'road') {
+      const st = stepAt(an.route, it.at);
+      return `<li class="tl-i tl-road">${km(it)}<span class="tl-ico" aria-hidden="true">${ICON.trip}</span><div class="tl-b"><span class="tl-h">Le long du trajet${st?.ref ? ` · ${E(st.ref)}` : ''} · km ${Math.max(0, Math.round(it.k * 10 - an.from))} à ${Math.round(Math.min(an.route.cum.at(-1), (it.k + 1) * 10) - an.from)}</span>${it.opts.slice(0, 2).map((c, i) => opt(c, !i)).join('')}${it.opts.length > 2 ? `<span class="tl-more">+ ${plural(it.opts.length - 2, 'autre station', 'autres stations')} (voir « Classement »)</span>` : ''}</div></li>`;
+    }
     const ex = it.ex;
+    if (!it.opts.length && !ex.ref) return '';   // petite sortie sans numéro ni station : bruit
     if (!it.opts.length) return `<li class="tl-i tl-exit is-empty">${km(it)}<span class="tl-ico" aria-hidden="true">${ICON.exit}</span><div class="tl-b"><span class="tl-h">${E(exitName(ex))}</span><span class="tl-none">aucune station à moins de ${an.detourMax} min</span></div></li>`;
     return `<li class="tl-i tl-exit">${km(it)}<span class="tl-ico" aria-hidden="true">${ICON.exit}</span><div class="tl-b"><span class="tl-h">${E(exitName(ex))}${ex.toll === false ? ' <span class="pill">section gratuite</span>' : ''}</span>${opt(it.opts[0], true)}${it.opts.length > 1 ? `<span class="tl-more">+ ${plural(it.opts.length - 1, 'autre station', 'autres stations')} à cette sortie</span>` : ''}</div></li>`;
   };
-  return `<div class="list-h"><h2 class="sec-l">${t.mode === 'hw' ? `${E(t.r.ref)} dans votre sens` : 'Dans l’ordre du trajet'}</h2><span class="count">${ref ? `comparé à ${E(ref.s.name)} (${E(ref.s.city)})` : ''}</span></div><ol class="tl">${items.map(li).join('')}</ol>
-    <p class="tr-legend">« Rentable » : économie sur le plein, moins le carburant du détour et le péage en plus, par rapport à ${t.mode === 'hw' ? 'la station d’autoroute la moins chère de votre côté' : 'la meilleure station sans détour'}.</p>`;
+  return `${pin}<div class="list-h"><h2 class="sec-l">${t.mode === 'hw' ? `${E(t.r.ref)} dans votre sens` : 'Dans l’ordre du trajet'}</h2><span class="count">${ref ? `comparé à ${E(ref.s.name)} (${E(ref.s.city)})` : ''}</span></div><ol class="tl">${items.map(li).join('')}</ol>
+    <p class="tr-legend">« Rentable » : économie sur le plein, moins le carburant du détour et le péage en plus, par rapport à ${t.mode === 'hw' ? 'la station d’autoroute la moins chère de votre côté' : 'la meilleure station sans détour'}. Survolez ou touchez une station pour voir le trajet avec cette étape.</p>`;
 }
+
+// ---------------------------------------------------------------------------
+// Étape sur la carte : survol (aperçu) et choix (clic)
+// ---------------------------------------------------------------------------
+
+let hoverT = null, hovered = null;
+function showStop(t, k, fit) {
+  const c = candByKey(t, k);
+  if (!c) { mapFocus('trip-map', null); return; }
+  const v = t.vias.get(k);
+  const spec = { point: { lat: c.s.lat, lon: c.s.lon }, fit };
+  if (v?.via && v.via.lat.length > 1) spec.line = simplify(v.via.lat.map((la, i) => [la, v.via.lon[i]]), 0.008);
+  else if (c.type !== 'aire') {
+    // Détour pas encore calculé : tracé d'attente en pointillés (sortie ou point du trajet → station).
+    const a = c.exit ? [c.exit.j.lat, c.exit.j.lon] : (p => [p.lat, p.lon])(pointAt(t.route, c.at));
+    spec.dash = [a, [c.s.lat, c.s.lon]];
+  }
+  mapFocus('trip-map', spec);
+}
+// Survol (appareils à pointeur) : mise en avant immédiate ; après une courte pause, la carte cadre le trajet
+// avec cette étape et le détour exact est demandé en priorité. La carte garde cette vue (pour l'examiner) ;
+// le bouton « Tout le trajet » de la carte revient à la vue d'ensemble.
+export function hoverStop(el, on) {
+  const t = state.trip; if (!t?.an) return;
+  clearTimeout(hoverT);
+  if (!on) { hovered = null; return; }
+  const k = el.dataset.k;
+  hovered = k;
+  showStop(t, k, null);
+  hoverT = setTimeout(() => {
+    if (hovered !== k || state.trip !== t) return;
+    showStop(t, k, 'zoom');
+    const c = candByKey(t, k);
+    if (!c || c.type === 'aire' || t.vias.has(k) || !t.final) return;
+    evalVia(t, c, true).then(ok => { if (!ok || state.trip !== t) return; schedulePaint(t); if (hovered === k || state.tripSel === k) showStop(t, k, 'zoom'); }).catch(() => {});
+  }, 350);
+}
+// Clic : choisir l'étape (ou la retirer) ; la carte cadre le détour, les actions s'affichent.
+export function focusStop(el) {
+  const t = state.trip; if (!t?.an) return;
+  const k = el.dataset.k;
+  state.tripSel = state.tripSel === k ? null : k;
+  paintBest(t, t.an); paintList(t, t.an);
+  if (!state.tripSel) { mapFocus('trip-map', null); mapFitAll('trip-map'); return; }
+  showStop(t, k, 'zoom');
+  const c = candByKey(t, k);
+  if (c && c.type !== 'aire' && !t.vias.has(k) && t.final) {
+    evalVia(t, c, true).then(ok => { if (state.trip !== t || state.tripSel !== k) return; if (ok) { paintResults(t); showStop(t, k, 'zoom'); } }).catch(() => {});
+    paintBest(t, t.an); paintList(t, t.an);   // « calcul du détour exact… »
+  }
+  // Petit écran : la carte est au-dessus de la liste, on la montre.
+  if (!matchMedia('(min-width: 1024px)').matches) requestAnimationFrame(() => $('trip-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' }));
+}
+export function showTripMap() { $('trip-map')?.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
 
 // ---------------------------------------------------------------------------
 // Suivi en direct (départ = ma position)
@@ -621,7 +838,12 @@ function startLive(t) {
       box.innerHTML = `<span class="live-dot" aria-hidden="true"></span><span>Suivi en direct · ${fmtRoadKm(t.from)} parcourus${kmh != null && kmh >= MOVING_KMH ? ` · ${Math.round(kmh)} km/h` : ''}</span>`;
       box.classList.remove('hidden');
     }
-    if (Date.now() - lastPaint > LIVE_PAINT_MS) { lastPaint = Date.now(); paintResults(t); }
+    if (Date.now() - lastPaint > LIVE_PAINT_MS) {
+      lastPaint = Date.now();
+      paintResults(t);
+      // Nouvelles stations entrées dans l'horizon : le balayage reprend (barre de progression).
+      refineReal(t, state.tripReq);
+    } else paintProgress(t);
   });
   if (!on) t.live = false;
 }
@@ -636,6 +858,8 @@ export function recalcFromHere() {
 // Écran quitté : arrêter le suivi et ignorer les réponses en attente.
 export function leaveTrip() {
   stopWatch();
+  clearTimeout(hoverT); hovered = null;
+  state.tripSel = null;
   if (state.trip) { state.trip.ac?.abort(); state.tripReq++; state.trip = null; }
   detectReq++;
 }
@@ -643,4 +867,11 @@ export function leaveTrip() {
 export function openTripSettings() {
   openSettings();
   requestAnimationFrame(() => $('m-trip')?.scrollIntoView({ block: 'start' }));
+}
+
+// Sections repliables des résultats : leur état survit aux redessins (balayage, suivi en direct).
+export function toggleTripOpen(el) {
+  const k = el.dataset.k;
+  state.tripOpen[k] = !state.tripOpen[k];
+  const d = el.closest('details'); if (d) d.open = state.tripOpen[k];
 }

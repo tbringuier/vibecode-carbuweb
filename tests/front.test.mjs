@@ -245,3 +245,67 @@ test('analyse d’un trajet : aires du bon côté, sortie, vrai détour et péag
   assert.ok(!later.cands.some(x => x.s.id === 'solaize'));
   assert.ok(Math.abs(T.progressOf(route, 45.30219, 4.81944, 40) - 57.4) < 1.5, 'suivi : position projetée sur le trajet');
 });
+
+test('couloir sur tout le trajet : voie express sans sorties connues (D301, cas Montsoult)', () => {
+  const now = Date.now();
+  // Trajet plein sud : route ordinaire (km 0-5), voie express D301 « type autoroutier » (km 5-15), route.
+  const pts = (a, b) => Array.from({ length: 11 }, (_, i) => [a + (b - a) * i / 10, 2.3]);
+  const route = G.buildRoute([
+    { pts: pts(49.07, 49.025), km: 5, min: 6, ref: 'D9', toll: false, hw: false },
+    { pts: pts(49.025, 48.935), km: 10, min: 7, ref: 'D301', toll: false, hw: true },
+    { pts: pts(48.935, 48.89), km: 5, min: 6, ref: 'D931', toll: false, hw: false }
+  ]);
+  const st = (id, lat, lon) => ({ id, name: id, addr: '', city: 'X', cp: '', lat, lon, hw: false, fuels: { Gazole: { p: 1.8, t: now } } });
+  const roads = R.hydrateRoads({ v: 1, j: [[46, 2, '1', '', '']], g: [], c: [], h: [] });   // sorties connues… ailleurs
+  const stations = [
+    st('accolee-droite', 48.98, 2.2994),   // 40 m à l'ouest = à droite en allant au sud
+    st('accolee-gauche', 48.98, 2.3006),   // 40 m à l'est : de l'autre côté de la voie express
+    st('a-1-km', 48.97, 2.313),            // 1 km de la voie express, aucune sortie connue
+    st('debut', 49.05, 2.301), st('fin', 48.9, 2.301)
+  ];
+  const an = T.analyze(route, { fuel: 'Gazole', stations, roads, detourMax: 10 });
+  const by = Object.fromEntries(an.cands.map(c => [c.s.id, c]));
+  assert.deepEqual(Object.keys(by).sort(), ['a-1-km', 'accolee-droite', 'accolee-gauche', 'debut', 'fin'], 'aucune station du milieu écartée');
+  assert.equal(by['accolee-droite'].type, 'route', 'accès direct depuis la voie express');
+  assert.ok(by['accolee-droite'].est.min < 1);
+  assert.equal(by['accolee-gauche'].type, 'exit', 'de l’autre côté : détour estimé prudent');
+  assert.equal(by['a-1-km'].exit, null);
+  // Une autoroute au sens strict (A…) ne donne pas d'accès direct.
+  assert.ok(T.isMotorway({ ref: 'A7', toll: true }) && T.isMotorway({ ref: 'A86', toll: false }) && !T.isMotorway({ ref: 'D301', toll: false }));
+  T.evaluate(an, { liters: 50, conso: 6.5 });
+  // Plan des vrais détours : les meilleures, puis une station par tranche dans l'ordre du trajet.
+  const plan = T.realPlan(an, { top: 1 });
+  const ats = plan.slice(1).map(c => c.at);
+  assert.deepEqual(ats, [...ats].sort((a, b) => a - b), 'balayage dans l’ordre du trajet');
+  assert.ok(new Set(plan.map(c => Math.floor(c.at / 10))).size >= 2, 'plusieurs tranches couvertes');
+  assert.ok(T.representatives(an).length >= 3);
+});
+
+test('file IGN : une demande prioritaire passe devant le balayage', async () => {
+  const order = [];
+  const doc = fx('ign-detour-chanas.json.gz');
+  globalThis.fetch = async url => { order.push(new URL(url).searchParams.get('start')); await new Promise(r => setTimeout(r, 5)); return { ok: true, status: 200, json: async () => doc }; };
+  const p = (i, priority) => IGN.route([{ lat: 45, lon: 4 + i / 100 }, { lat: 44, lon: 4 }], { resources: ['bdtopo-osrm'], priority });
+  const all = [p(1), p(2), p(3), p(9, true)];
+  await Promise.all(all);
+  assert.deepEqual(order.map(s => s.split(',')[0]), ['4.010000', '4.090000', '4.020000', '4.030000']);
+});
+
+test('IGN muet : délai dépassé, moteur suivant, file jamais bloquée', async () => {
+  const doc = fx('ign-detour-chanas.json.gz');
+  const seen = [];
+  globalThis.fetch = (url, { signal } = {}) => {
+    const res = new URL(url).searchParams.get('resource');
+    seen.push(res);
+    if (res === 'bdtopo-pgr') return new Promise((_, rej) => signal.addEventListener('abort', () => rej(new DOMException('a', 'AbortError'))));
+    return Promise.resolve({ ok: true, status: 200, json: async () => doc });
+  };
+  const r = await IGN.route([{ lat: 45, lon: 4 }, { lat: 44, lon: 4 }], { timeout: 60 });
+  assert.equal(r.resource, 'bdtopo-osrm', 'moteur détaillé muet -> moteur suivant');
+  assert.deepEqual(seen, ['bdtopo-pgr', 'bdtopo-osrm']);
+  // Annulation par l'écran (changement de page) : AbortError, pas de repli.
+  const ac = new AbortController();
+  const p = IGN.route([{ lat: 45, lon: 4 }, { lat: 44, lon: 4 }], { signal: ac.signal, resources: ['bdtopo-pgr'], timeout: 5000 });
+  setTimeout(() => ac.abort(), 20);
+  await assert.rejects(p, e => e.name === 'AbortError');
+});

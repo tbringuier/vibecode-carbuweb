@@ -19,7 +19,7 @@ import { openSettings, closeSettings, onDefaultRadius, onMaxAge, onTheme, onData
 import { openGoSheet, onGoApp } from './js/directions.js';
 import { closeDialog, topDialog, trapFocus } from './js/dialog.js';
 import { showMapNow } from './js/map.js';
-import { renderTripForm, renderTrip, renderHighwayForm, renderHighway, renderHighwayList, onTripInput, pickPlace, pickFirstPlace, useMyPosition, swapPlaces, submitTrip, detectHighway, setHwOrigin, onTripEntry, onTripLiters, setTripView, retryTrip, rerenderTrip, recalcFromHere, leaveTrip, openTripSettings, homeHighwayBanner } from './js/tripview.js';
+import { renderTripForm, renderTrip, renderHighwayForm, renderHighway, renderHighwayList, onTripInput, pickPlace, pickFirstPlace, useMyPosition, swapPlaces, submitTrip, detectHighway, setHwOrigin, onTripEntry, onTripLiters, setTripView, retryTrip, rerenderTrip, recalcFromHere, leaveTrip, openTripSettings, homeHighwayBanner, hoverStop, focusStop, showTripMap, toggleTripOpen } from './js/tripview.js';
 
 applyTheme();
 
@@ -69,6 +69,9 @@ const CLICK = {
   'trip-recalc': () => recalcFromHere(),
   'trip-settings': () => openTripSettings(),
   'hw-detect': () => detectHighway(),
+  'trip-focus': el => focusStop(el),
+  'trip-map-view': () => showTripMap(),
+  'trip-open': el => toggleTripOpen(el),
   'hw-origin': el => setHwOrigin(d(el).v),
   'fav-current': () => toggleCurrent(),
   'fav-place': el => togglePlace(+d(el).lat, +d(el).lon, d(el).name),
@@ -113,6 +116,10 @@ const CHANGE = {
   'map-style': el => onMapStyle(el),
   'import-file': el => onImportFile(el)
 };
+// Survol (souris uniquement) : data-hover="nom" -> HOVER[nom](élément, entrée ?).
+const HOVER = {
+  'trip-stop': (el, on) => hoverStop(el, on)
+};
 const INPUT = {
   'search': () => onSearchInput(),
   'trip-q': el => onTripInput(el),
@@ -141,6 +148,17 @@ document.addEventListener('click', e => {
 });
 function closeAllDialogs() { while (topDialog()) { if (topDialog() === 'settings-modal') closeSettings(); else closeDialog(); } }
 document.addEventListener('change', e => { const el = e.target.closest('[data-change]'); CHANGE[el?.dataset.change]?.(el); });
+// Survol délégué, réservé aux pointeurs qui survolent vraiment (pas d'effet fantôme au toucher).
+const canHover = matchMedia('(hover: hover) and (pointer: fine)');
+let hoverEl = null;
+document.addEventListener('mouseover', e => {
+  if (!canHover.matches) return;
+  const el = e.target.closest?.('[data-hover]') || null;
+  if (el === hoverEl) return;
+  if (hoverEl) HOVER[hoverEl.dataset.hover]?.(hoverEl, false);
+  hoverEl = el;
+  if (el) HOVER[el.dataset.hover]?.(el, true);
+});
 document.addEventListener('input', e => { const el = e.target.closest('[data-input]'); INPUT[el?.dataset.input]?.(el); });
 // Fermer une fenêtre en touchant le fond.
 document.addEventListener('click', e => {

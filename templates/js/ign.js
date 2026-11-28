@@ -11,33 +11,55 @@ const WFS_URL = 'https://data.geopf.fr/wfs/ows';
 export const RESOURCES = ['bdtopo-pgr', 'bdtopo-osrm', 'bdtopo-valhalla'];
 const GAP_MS = 350;
 
-// File d'attente : une requête à la fois, espacées de GAP_MS.
-let chain = Promise.resolve(), last = 0;
-function queued(fn) {
-  const run = chain.then(async () => {
+// File d'attente : une requête à la fois, espacées de GAP_MS. Les demandes prioritaires (station
+// survolée ou choisie) passent devant le balayage des vrais détours.
+const queue = { hi: [], lo: [] };
+let running = false, last = 0;
+function queued(fn, hi = false) {
+  return new Promise((resolve, reject) => { (hi ? queue.hi : queue.lo).push({ fn, resolve, reject }); pump(); });
+}
+async function pump() {
+  if (running) return;
+  running = true;
+  while (queue.hi.length || queue.lo.length) {
+    const job = queue.hi.shift() || queue.lo.shift();
     const wait = last + GAP_MS - Date.now();
     if (wait > 0) await new Promise(r => setTimeout(r, wait));
-    try { return await fn(); } finally { last = Date.now(); }
-  });
-  chain = run.catch(() => {});
-  return run;
+    try { job.resolve(await job.fn()); } catch (e) { job.reject(e); } finally { last = Date.now(); }
+  }
+  running = false;
 }
+export const queueLength = () => queue.hi.length + queue.lo.length;
 
 class RouteError extends Error { constructor(msg, kind) { super(msg); this.kind = kind; } }
 
-async function getJSON(url, signal, tries = 2) {
+// Délais maximaux : une requête sans réponse ne doit jamais bloquer la file (moteur suivant ensuite).
+export const TIMEOUT = { route: 60000, detour: 12000, wfs: 10000 };   // trajet : ~25 s pour 1 000 km (pgr)
+
+async function getJSON(url, signal, tries = 2, timeoutMs = TIMEOUT.route) {
   // Une seule nouvelle tentative, courte : un service en panne ne doit pas bloquer l'écran.
   for (let i = 0; ; i++) {
-    let r;
-    try { r = await fetch(url, { signal }); } catch (e) {
-      if (e.name === 'AbortError') throw e;
-      if (i + 1 >= tries) throw new RouteError('Service injoignable (hors ligne ?)', 'network');
-      await new Promise(res => setTimeout(res, 1200)); continue;
-    }
-    if ((r.status === 429 || r.status >= 500) && i + 1 < tries) { await new Promise(res => setTimeout(res, 1500 * (i + 1))); continue; }
-    let body = null;
-    try { body = await r.json(); } catch { /* corps non JSON */ }
-    if (!r.ok || body?.error) {
+    if (signal?.aborted) throw new DOMException('Annulé', 'AbortError');
+    const ctl = new AbortController();
+    let timedOut = false;
+    const onAbort = () => ctl.abort();
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => { timedOut = true; ctl.abort(); }, timeoutMs);
+    let r, body = null;
+    try {
+      try { r = await fetch(url, { signal: ctl.signal }); } catch (e) {
+        if (signal?.aborted) throw new DOMException('Annulé', 'AbortError');
+        if (timedOut) throw new RouteError('Délai dépassé', 'timeout');
+        if (i + 1 >= tries) throw new RouteError('Service injoignable (hors ligne ?)', 'network');
+        await new Promise(res => setTimeout(res, 1200)); continue;
+      }
+      if ((r.status === 429 || r.status >= 500) && i + 1 < tries) { await new Promise(res => setTimeout(res, 1500 * (i + 1))); continue; }
+      try { body = await r.json(); } catch (e) {
+        if (signal?.aborted) throw new DOMException('Annulé', 'AbortError');
+        if (timedOut) throw new RouteError('Délai dépassé', 'timeout');
+      }
+    } finally { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); }
+    if (!r.ok || body?.error || !body) {
       const msg = String(body?.error?.message || `HTTP ${r.status}`).trim();
       throw new RouteError(msg, /no path/i.test(msg) ? 'nopath' : r.status === 429 ? 'rate' : 'http');
     }
@@ -66,9 +88,10 @@ function stepOf(s, resource) {
 
 /**
  * Itinéraire entre des points [{lat, lon}, …] (départ, étapes, arrivée).
- * `resources` : moteurs à essayer dans l'ordre. Lève une RouteError si aucun ne répond.
+ * `resources` : moteurs à essayer dans l'ordre ; `priority` : passe devant les requêtes en attente.
+ * Lève une RouteError si aucun ne répond.
  */
-export async function route(points, { signal, resources = RESOURCES } = {}) {
+export async function route(points, { signal, resources = RESOURCES, priority = false, timeout = TIMEOUT.route } = {}) {
   let lastErr = null;
   for (const resource of resources) {
     const q = new URLSearchParams({
@@ -78,7 +101,8 @@ export async function route(points, { signal, resources = RESOURCES } = {}) {
     if (points.length > 2) q.set('intermediates', points.slice(1, -1).map(pt).join('|'));
     if (resource === 'bdtopo-pgr') q.set('waysAttributes', 'cpx_numero|acces_vehicule_leger|nature');
     try {
-      const doc = await queued(() => getJSON(`${ROUTE_URL}?${q}`, signal));
+      if (signal?.aborted) throw new DOMException('Annulé', 'AbortError');
+      const doc = await queued(() => getJSON(`${ROUTE_URL}?${q}`, signal, 2, timeout), priority);
       const steps = (doc.portions || []).flatMap(p => p.steps || []).map(s => stepOf(s, resource));
       if (!steps.some(s => s.pts.length) && doc.geometry) steps.splice(0, steps.length, { km: doc.distance, min: doc.duration, ref: '', toll: null, hw: false, name: '', pts: decodePolyline(String(doc.geometry)) });
       const r = buildRoute(steps, { km: +doc.distance, min: +doc.duration, resource });
@@ -104,7 +128,7 @@ export async function motorwaysNear(lat, lon, { radius = 300, signal } = {}) {
     PROPERTYNAME: 'nature,cpx_numero,sens_de_circulation,acces_vehicule_leger,cpx_toponyme_route_nommee,geometrie', CQL_FILTER: cql
   });
   try {
-    const doc = await getJSON(`${WFS_URL}?${q}`, signal);
+    const doc = await getJSON(`${WFS_URL}?${q}`, signal, 2, TIMEOUT.wfs);
     markLive('ign-wfs', true);
     return (doc.features || []).map(f => {
       const p = f.properties || {}, g = f.geometry || {};

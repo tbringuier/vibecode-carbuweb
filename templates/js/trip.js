@@ -4,7 +4,10 @@
 // Trois sortes de stations :
 //   'aire'  station d'autoroute (source officielle) du bon côté de la chaussée : aucun détour ;
 //   'exit'  station proche d'une sortie de la chaussée suivie : sortir, faire le plein, revenir ;
-//   'route' station au bord d'une route ordinaire du trajet : petit crochet.
+//   'route' station au bord d'une route ordinaire du trajet (ou accolée à une voie express) : petit crochet.
+// Couloir : toutes les stations à moins de `corridor` km du tracé, sur tout le trajet. Aucune n'est
+// écartée faute de sortie connue (voie express sans sorties OSM, données absentes) : son détour est
+// alors estimé, puis vérifié par l'IGN.
 // Le détour est d'abord estimé (vol d'oiseau), puis remplacé par le vrai détour calculé par l'IGN
 // (tripview.js) pour les meilleures stations : `applyReal()`.
 import { hav, angleDiff, bearing } from './helpers.js';
@@ -19,6 +22,12 @@ const ON_LINE_KM = 0.02;             // trop près du tracé pour juger du côt�
 // chaussée d'en face sont à 12-15 m à gauche (mesuré sur l'A7).
 const EXIT_ON_KM = 0.006, EXIT_RIGHT_KM = 0.04;
 const EXIT_SEARCH_KM = 25;           // sorties envisagées autour d'une station (le long du trajet)
+const SIDE_ACCESS_KM = 0.15;         // voie express : station accolée à droite, accès direct
+const CONSIDER_F = 4;                // stations « considérées » (affichées, non recommandées) : détour estimé ≤ 4 × le maximum
+
+// Autoroute au sens strict (numéro A ou section payante) : on n'en sort que par une sortie. Les autres
+// voies « de type autoroutier » (N104, D301…) ont souvent des accès directs aux stations riveraines.
+export const isMotorway = step => !!step && (/^A\d/.test(step.ref || '') || step.toll === true);
 
 // Correspondance d'un numéro d'autoroute : « A7N » appartient à l'A7, « A71 » non.
 export const refMatch = (stepRef, ref) => !!stepRef && (stepRef === ref || (stepRef.startsWith(ref) && /^[A-Z]$/.test(stepRef.slice(ref.length))));
@@ -53,13 +62,16 @@ export function exitsAlong(route, roads, ref = null) {
   return out.filter((e, i) => !out.slice(0, i).some(o => e.s - o.s < 0.6 && (o.ref === e.ref || !e.ref)));
 }
 
+// Vitesse moyenne d'un détour : rues et ronds-points de près (40-45 km/h), routes départementales
+// au-delà (jusqu'à 70 km/h pour une station à 10 km).
+const detourKmh = (crowKm, base) => Math.min(70, base + crowKm * 3);
 export function estimateExit(exit, st) {
-  const km = 2 * hav(exit.j.lat, exit.j.lon, st.lat, st.lon) * ROAD_F + 0.8;
-  return { km, min: km / 45 * 60 + 3 };
+  const crow = hav(exit.j.lat, exit.j.lon, st.lat, st.lon), km = 2 * crow * ROAD_F + 0.8;
+  return { km, min: km / detourKmh(crow, 45) * 60 + 3 };
 }
 export function estimateRoad(dKm) {
   const km = 2 * dKm * ROAD_F;
-  return { km, min: km / 40 * 60 + (dKm > 0.03 ? 0.5 : 0) };
+  return { km, min: km / detourKmh(dKm, 40) * 60 + (dKm > 0.03 ? 0.5 : 0) };
 }
 
 /**
@@ -78,18 +90,34 @@ export function analyze(route, opts) {
   exits.forEach(e => { e.cands = []; });
   const [a, b, c, d] = route.idx.bbox;
   const pad = corridor / 111;
-  const cands = [], opposite = [];
-  for (const st of stations) {
-    if (st.lat < a - pad || st.lat > c + pad || st.lon < b - pad * 1.5 || st.lon > d + pad * 1.5) continue;
+  // Toute station du couloir finit dans `cands`, `opposite` ou `dropped` (avec sa raison) : rien n'est
+  // écarté en silence (vérifié sur tout le territoire par tests/territory.mjs).
+  const cands = [], opposite = [], dropped = [];
+  const inRange = x => x >= s0 && x <= s1;
+  // Projections des stations sur le tracé : calculées une fois par trajet, couloir et jeu de stations.
+  const pk = `${corridor}`;
+  const cache = route.projCache ||= new Map();
+  let proj = cache.get(pk);
+  if (!proj || proj.stations !== stations) {
+    proj = { stations, list: [] };
+    for (const st of stations) {
+      if (st.lat < a - pad || st.lat > c + pad || st.lon < b - pad * 1.5 || st.lon > d + pad * 1.5) continue;
+      const p = project(route, st.lat, st.lon, corridor);
+      if (p) proj.list.push([st, p]);
+    }
+    cache.set(pk, proj);
+  }
+  for (const [st, p] of proj.list) {
     const e = visiblePrice(st, fuel);
     if (!e) continue;
-    const p = project(route, st.lat, st.lon, corridor);
-    if (!p) continue;
     const step = route.steps[route.seg[p.k]];
-    if (st.hw) {
-      // Station d'autoroute : accessible seulement depuis sa chaussée.
-      if (!step?.hw || p.d > AIRE_KM || (ref && !refMatch(step.ref, ref))) continue;
-      if (p.s < s0 || p.s > s1) continue;
+    const drop = reason => { dropped.push({ s: st, at: p.s, d: p.d, reason }); };
+    // Station d'autoroute (source officielle) au bord de sa chaussée : accessible depuis celle-ci seulement.
+    // Loin de toute chaussée d'autoroute du trajet (position imprécise, station de ville mal classée,
+    // autoroute non empruntée) : traitée comme une station ordinaire ci-dessous.
+    if (st.hw && step?.hw && p.d <= AIRE_KM) {
+      if (ref && !refMatch(step.ref, ref)) { drop('autre-route'); continue; }
+      if (!inRange(p.s)) { drop('hors-horizon'); continue; }
       const k = p.k, head = bearing(route.lat[k], route.lon[k], route.lat[k + 1], route.lon[k + 1]);
       let side = p.side, sure = true;
       if (p.d < ON_LINE_KM) { side = sideHint(st.addr, head) || -1; sure = false; }
@@ -98,7 +126,13 @@ export function analyze(route, opts) {
       continue;
     }
     if (step?.hw) {
-      if (ref && !refMatch(step.ref, ref)) continue;
+      if (ref && !refMatch(step.ref, ref)) { drop('autre-route'); continue; }
+      // Voie express : station accolée du bon côté, accessible sans sortir.
+      if (!isMotorway(step) && p.d <= SIDE_ACCESS_KM && (p.side === -1 || p.d < ON_LINE_KM)) {
+        if (!inRange(p.s)) { drop('hors-horizon'); continue; }
+        cands.push({ s: st, type: 'route', at: p.s, d: p.d, price: e.p, est: estimateRoad(p.d), real: null, toll: step.toll, road: step.ref });
+        continue;
+      }
       // Station hors autoroute près d'une section d'autoroute : par la sortie la moins coûteuse.
       let best = null;
       for (const ex of exits) {
@@ -107,26 +141,28 @@ export function analyze(route, opts) {
         if (!best || est.min < best.est.min) best = { ex, est };
       }
       if (!best) {
-        if (roads?.hasJunctions || ref) continue;
-        // Sans données de sorties : estimation prudente (sortie supposée à quelques km).
+        // Aucune sortie connue à proximité (voie express, données absentes) : estimation prudente,
+        // sortie supposée à quelques km ; le vrai détour IGN tranchera.
         const est = estimateRoad(p.d); est.km += 4; est.min += 6;
-        if (p.s < s0 || p.s > s1 || est.min > detourMax * 1.5) continue;
+        if (!inRange(p.s)) { drop('hors-horizon'); continue; }
+        if (est.min > detourMax * CONSIDER_F) { drop('trop-loin'); continue; }
         cands.push({ s: st, type: 'exit', at: p.s, d: p.d, price: e.p, est, real: null, exit: null, toll: step.toll, road: step.ref });
         continue;
       }
-      if (best.est.min > detourMax * 1.5) continue;
+      if (!inRange(best.ex.s)) { drop('hors-horizon'); continue; }
+      if (best.est.min > detourMax * CONSIDER_F) { drop('trop-loin'); continue; }
       const cand = { s: st, type: 'exit', at: best.ex.s, d: p.d, price: e.p, est: best.est, real: null, exit: best.ex, toll: best.ex.toll, road: best.ex.road };
       best.ex.cands.push(cand);
       cands.push(cand);
       continue;
     }
-    if (ref) continue;
-    if (p.s < s0 || p.s > s1) continue;
+    if (ref) { drop('autre-route'); continue; }
+    if (!inRange(p.s)) { drop('hors-horizon'); continue; }
     const est = estimateRoad(p.d);
-    if (est.min > detourMax * 1.5) continue;
+    if (est.min > detourMax * CONSIDER_F) { drop('trop-loin'); continue; }
     cands.push({ s: st, type: 'route', at: p.s, d: p.d, price: e.p, est, real: null, toll: step?.toll ?? null, road: step?.ref || '' });
   }
-  return { route, fuel, s0, s1, from, exits, cands, opposite, ref, detourMax };
+  return { route, fuel, s0, s1, from, exits, cands, opposite, dropped, ref, detourMax, corridor };
 }
 
 /**
@@ -179,23 +215,49 @@ export const ranked = an => an.cands.filter(c => c.within).sort((x, y) => x.cost
 export const bestNoDetour = an => ranked(an).find(c => c.type === 'aire' || c.det.min <= 1) || null;
 export const bestAire = an => ranked(an).find(c => c.type === 'aire') || null;
 
-// Candidats pour lesquels calculer le vrai détour : les meilleurs du classement + le meilleur de chaque sortie.
-export function realTargets(an, n = 8) {
-  const out = [], seen = new Set();
-  const add = c => { if (c && c.type !== 'aire' && !c.real && !seen.has(c)) { seen.add(c); out.push(c); } };
-  an.cands.filter(c => c.type !== 'aire').sort((x, y) => x.cost - y.cost).slice(0, n).forEach(add);
-  // Puis la meilleure station de chaque sortie, les moins chères d'abord (frise du mode autoroute).
-  an.exits.map(ex => ex.cands.slice().sort((x, y) => x.cost - y.cost)[0]).filter(Boolean).sort((x, y) => x.cost - y.cost).forEach(add);
-  return out;
+// Stations au-delà du détour maximum mais dans le couloir (« considérées »), les plus proches d'abord.
+export const considered = an => an.cands.filter(c => !c.within).sort((x, y) => x.det.min - y.det.min || x.at - y.at);
+
+// Plan des vrais détours, pour couvrir tout le trajet : d'abord les `top` meilleures stations, puis,
+// dans l'ordre du trajet, la meilleure de chaque sortie et de chaque tranche de `bucketKm` km.
+// `done(c)` : détour déjà calculé ou en échec (exclu du plan).
+export function realPlan(an, { top = 8, bucketKm = 10, done = () => false } = {}) {
+  const ok = c => c.type !== 'aire' && !c.real?.ok && !done(c) && c.est.min <= an.detourMax * 1.5;
+  const byCost = an.cands.filter(c => c.type !== 'aire' && c.est.min <= an.detourMax * 1.5).sort((x, y) => x.cost - y.cost);
+  const head = byCost.filter(ok).slice(0, top);
+  const reps = new Map();
+  for (const c of byCost) {
+    const k = c.exit ? `e${c.exit.j.i}` : `b${Math.floor(c.at / bucketKm)}`;
+    if (!reps.has(k)) reps.set(k, c);   // la meilleure de chaque sortie / tranche (évaluée ou non)
+  }
+  const sweep = [...reps.values()].filter(c => ok(c) && !head.includes(c)).sort((x, y) => x.at - y.at);
+  return [...head, ...sweep];
+}
+// Compatibilité : candidats à évaluer (plan complet).
+export const realTargets = (an, n = 5) => realPlan(an, { top: n });
+
+// Représentants pour la carte : aires, meilleure station de chaque sortie et de chaque tranche, plus les
+// meilleures du classement : les pastilles couvrent tout le trajet, pas seulement les villes.
+export function representatives(an, { top = 30, bucketKm = 10 } = {}) {
+  const rk = ranked(an), out = new Set(rk.slice(0, top));
+  const seen = new Set();
+  for (const c of rk) {
+    const k = c.type === 'aire' ? `a${c.s.id}` : c.exit ? `e${c.exit.j.i}` : `b${Math.floor(c.at / bucketKm)}`;
+    if (!seen.has(k)) { seen.add(k); out.add(c); }
+  }
+  return [...out];
 }
 
 // Points de départ / d'arrivée du détour réel (sur la chaussée suivie, avant la sortie et après le retour).
+// Hors sortie, les bornes sont arrondies à 500 m : les stations voisines partagent le même trajet direct
+// de référence (une requête pour plusieurs stations). `key` identifie ce trajet direct.
 export function detourEnds(an, c) {
   const end = an.route.cum[an.route.cum.length - 1];
   const s = c.type === 'exit' && c.exit ? c.exit.s : c.at;
-  const s1 = Math.max(an.from, s - (c.type === 'exit' ? 2 : 1.5));
-  const s2 = Math.min(end, s + (c.type === 'exit' ? 4 : 1.5));
-  return { s1, s2, p1: pointAt(an.route, s1), p2: pointAt(an.route, s2) };
+  let s1, s2;
+  if (c.type === 'exit' && c.exit) { s1 = s - 2; s2 = s + 4; } else { s1 = Math.floor((s - 1.5) * 2) / 2; s2 = s1 + 3.5; }
+  s1 = Math.max(an.from, s1); s2 = Math.min(end, s2);
+  return { s1, s2, p1: pointAt(an.route, s1), p2: pointAt(an.route, s2), key: `${s1.toFixed(2)}|${s2.toFixed(2)}` };
 }
 
 /**
@@ -203,12 +265,18 @@ export function detourEnds(an, c) {
  * baseToll : péage du trajet (même gare d'entrée, même classe) pour en déduire le surcoût.
  */
 export function applyReal(an, c, via, { s1, s2 }, { roads, cls, entry, baseToll, direct = null }) {
+  // Référence : le trajet direct entre les mêmes points, calculé par le même moteur (les durées lues
+  // dans le grand trajet ne sont pas comparables à un petit trajet recalculé).
   const base = direct ? { km: direct.km, min: direct.min } : { km: s2 - s1, min: timeAt(an.route, s2) - timeAt(an.route, s1) };
-  const km = via.km - base.km, min = via.min - base.min;
+  const km = via.km - base.km;
+  let min = via.min - base.min;
+  if (min < 0) min = Math.max(0, km) / 40 * 60;   // écart de calcul : durée déduite de la distance
   // Contrôle de cohérence : un détour plus court que l'aller-retour à vol d'oiseau trahit un point
   // accroché à la mauvaise route (station trop près de l'autoroute).
   const crow = c.type === 'exit' && c.exit ? hav(c.exit.j.lat, c.exit.j.lon, c.s.lat, c.s.lon) : c.d;
-  const ok = km >= Math.max(0, 2 * crow * 0.85 - 0.3) && min >= 0;
+  // Station collée au tracé : quelques mètres ou secondes en moins sont des arrondis, pas une erreur.
+  // (près du départ ou d'un raccourci, le détour réel peut être inférieur à l'aller-retour perpendiculaire)
+  const ok = km >= Math.max(-0.3, crow * 0.6 - 0.3);
   let toll = 0, tollKnown = false;
   if (ok && roads?.hasTolls && baseToll && via.steps.some(st => st.toll != null)) {
     const ev = an.tollEv ||= tollEvents(an.route, roads);

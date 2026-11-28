@@ -42,7 +42,7 @@ Comparateur de prix carburants en France. Site statique regenere par CI (cron `*
 | Modifier le format d'affichage des prix | `templates/js/helpers.js` (`fmtP`, `fmtEur`, `fmtCts`) + `templates/js/prices.js` (`ptag`) — jamais de `toFixed` sur un prix affiche |
 | Ajouter une preference persistee | `templates/js/state.js` (cle `LS`, lecture validee, setter, `exportPrefs`/`importPrefs`) |
 | Modifier les ecrans trajet / autoroute (saisie, frise, classement, detection, suivi en direct, bandeau d'accueil) | `templates/js/tripview.js` + `templates/css/trip.css` (+ actions `trip-*` / `hw-*` dans `app.js`) |
-| Modifier l'analyse d'un trajet (couloir, aires du bon cote, sorties, estimation du detour, cout reel, verdict) | `templates/js/trip.js` (sans DOM) + `tests/front.test.mjs` (jeux figes `tests/fixtures/`) |
+| Modifier l'analyse d'un trajet (couloir, aires du bon cote, sorties, estimation du detour, cout reel, verdict) | `templates/js/trip.js` (sans DOM) + `tests/front.test.mjs` (jeux figes `tests/fixtures/`) + **`node tests/territory.mjs`** (23 trajets reels sur tout le territoire, reseau) |
 | Modifier le calcul du peage (evenements, tickets, barrieres) | `templates/js/roads.js` (`tollEvents`, `priceEvents`) + tests front |
 | Modifier les donnees autoroutes (sorties, gares, tarifs, terminus) ou leurs sources | `pipeline/roads.py` + constantes `ROADS_*` / `OPENTOLLDATA_*` / `IGN_WFS_URL` de `config.py` + `tests/test_roads.py` + `templates/js/roads.js` (`hydrateRoads`) |
 | Modifier les appels IGN (itineraire, WFS) | `templates/js/ign.js` (file d'attente, moteurs de secours) |
@@ -74,15 +74,15 @@ Comparateur de prix carburants en France. Site statique regenere par CI (cron `*
 | `prices.js` | Voisinage (cache), rang local, classe de prix, meilleur prix, plein estime, `ptag()` |
 | `history.js` | Historique : une courbe par carburant choisi (station + moyenne du departement en pointilles), evolution par zone (Explorer), tableaux de synthese, tendance 7 j |
 | `freshness.js` | Anciennete des prix : `isExpired()`, `visiblePrice()`, badges, libelles |
-| `map.js` | Cartes Leaflet (chargees a la demande), pastilles de prix du carburant choisi, trace d'itineraire + depart / arrivee / position (`opts.line`, `ends`, `me`), bouton Plan / Satellite (photos IGN), « Y aller » dans les bulles, carte differee en economie de donnees |
+| `map.js` | Cartes Leaflet (chargees a la demande), pastilles de prix du carburant choisi, trace d'itineraire + depart / arrivee / position (`opts.line`, `ends`, `me`), mise a jour sur place (`opts.key` : marqueurs remplaces, vue conservee), etape mise en avant (`mapFocus`, `mapFitAll`), points gris des stations « considerees » (`far`), bouton Plan / Satellite (photos IGN), « Y aller » dans les bulles, carte differee en economie de donnees |
 | `vendor.js` | Chargement a la demande de Leaflet et Chart.js (SRI) |
 | `drag-drop.js` | TouchDragReorder (favoris + vehicules) |
 | `geo.js` | Geometrie pure des trajets : polyligne IGN, assemblage des etapes, index par grille, projection (distance, position le long du trajet, cote gauche/droite), echantillonnage, simplification |
-| `ign.js` | IGN Geoplateforme : itineraire (`bdtopo-pgr` puis `bdtopo-osrm` puis `bdtopo-valhalla`), WFS BD TOPO (troncons d'autoroute autour d'un point) ; file d'attente espacee, nouvelle tentative |
+| `ign.js` | IGN Geoplateforme : itineraire (`bdtopo-pgr` puis `bdtopo-osrm` puis `bdtopo-valhalla`), WFS BD TOPO (troncons d'autoroute autour d'un point) ; file d'attente espacee a deux niveaux (`priority`), delai maximal par requete (`TIMEOUT`), nouvelle tentative |
 | `roads.js` | Donnees autoroutes (chargement a la demande, index), tarifs gare a gare, evenements et prix du peage d'un trace, gares d'entree plausibles |
-| `trip.js` | Analyse d'un trajet (sans DOM) : stations accessibles (`aire` / `exit` / `route`), sorties de la chaussee suivie, estimation puis vrai detour, peage en plus, cout reel, classement |
+| `trip.js` | Analyse d'un trajet (sans DOM) : stations du couloir (`aire` / `exit` / `route`, `opposite`, `dropped` avec raison), sorties de la chaussee suivie, estimation puis vrai detour (`applyReal`, reference = trajet direct meme moteur), peage en plus, cout reel, classement, stations considerees, plan de couverture (`realPlan`), representants pour la carte |
 | `gps.js` | 3 positions -> vitesse et cap ; boussole a l'arret ; chaussee sous la position ; terminus vise ; suivi en direct |
-| `tripview.js` | Ecrans `#t` (saisie A → B, trajet) et `#a` (autoroute : detection, choix, resultats), recommandation, frise, classement, vrais detours en arriere-plan, suivi en direct, bandeau « Vous roulez sur l'A7 » |
+| `tripview.js` | Ecrans `#t` (saisie A → B, trajet) et `#a` (autoroute : detection, choix, resultats) : trace rapide puis detaille, barre de progression + bande « tout le trajet », recommandation, frise, classement (+ stations considerees), balayage des vrais detours, etape survolee / choisie sur la carte (`hoverStop`, `focusStop`), suivi en direct, bandeau « Vous roulez sur l'A7 » |
 | `sources.js` | Etat des sources (build : `data.json` ; navigateur : appels de la session) et rubrique repliee « Sources de donnees » des reglages |
 
 ---
@@ -110,7 +110,7 @@ Cas qui declenchent une mise a jour obligatoire :
 
 **Pas de styles inline** — ni dans `templates/index.html`, ni dans les template strings JS (`style="..."`), ni via `el.style.x` (seule exception documentee : `drag-drop.js` positionne le fantome). Tout CSS vit dans `templates/css/`. Besoins ponctuels : classes `.u-*` de `utilities.css`.
 
-**Pas de gestionnaire inline, rien sur `window`** — toutes les interactions passent par delegation (`app.js`) : un element porte `data-act="nom"` (clic), `data-change="nom"` (evenement change) ou `data-input="nom"` (saisie), et `nom` est resolu dans les tables `CLICK` / `CHANGE` / `INPUT`. Les parametres passent par `data-*` (lus via `dataset`, donc jamais interpretes comme du code). Ne jamais reintroduire `onclick="..."`.
+**Pas de gestionnaire inline, rien sur `window`** — toutes les interactions passent par delegation (`app.js`) : un element porte `data-act="nom"` (clic), `data-change="nom"` (evenement change), `data-input="nom"` (saisie) ou `data-hover="nom"` (survol a la souris seulement : `HOVER[nom](el, entree)`, ignore au toucher), et `nom` est resolu dans les tables `CLICK` / `CHANGE` / `INPUT` / `HOVER`. Les parametres passent par `data-*` (lus via `dataset`, donc jamais interpretes comme du code). Ne jamais reintroduire `onclick="..."`.
 
 **Navigation = liens `<a href="#…">`** — toute destination (station, lieu, zone, onglet) est un vrai lien construit avec `stationHash()`, `nearHash()`, `zoneHash()` ; `app.js` intercepte le clic gauche simple et appelle `go()`. Clic molette / Ctrl+clic ouvrent un nouvel onglet (lien profond).
 
@@ -140,7 +140,7 @@ Cas qui declenchent une mise a jour obligatoire :
 
 **Timestamps** — base complete : `maj_iso` en ISO 8601 avec offset Paris, jamais UTC brut. Donnees navigateur : minutes depuis l'epoch (`t0` + delta), hydratees en millisecondes (`entry.t`).
 
-**IDs HTML ↔ JS coherents** — tout ID utilise dans JS doit exister dans `templates/index.html`. Exceptions dynamiques connues : `footer-fuel-data-datetime` (injecte par `{{FUEL_DATA_UPDATE_FOOTER_HTML}}`), `near-r`, `near-sort`, `near-results`, `near-best`, `near-map`, `zone-sort`, `zone-map`, `station-map`, `explore-map`, `exp-rank`, `hist-body`, `hist-chart`, `zone-chart`, `osm-slot`, `go-remember`, `tf-a`, `tf-b`, `tf-sugg`, `tf-recent`, `trip-live`, `trip-sum`, `trip-best`, `trip-list`, `trip-liters`, `trip-map`, `hw-status`, `hw-list`, `hw-q`.
+**IDs HTML ↔ JS coherents** — tout ID utilise dans JS doit exister dans `templates/index.html`. Exceptions dynamiques connues : `footer-fuel-data-datetime` (injecte par `{{FUEL_DATA_UPDATE_FOOTER_HTML}}`), `near-r`, `near-sort`, `near-results`, `near-best`, `near-map`, `zone-sort`, `zone-map`, `station-map`, `explore-map`, `exp-rank`, `hist-body`, `hist-chart`, `zone-chart`, `osm-slot`, `go-remember`, `tf-a`, `tf-b`, `tf-sugg`, `tf-recent`, `trip-live`, `trip-sum`, `trip-best`, `trip-list`, `trip-liters`, `trip-map`, `hw-status`, `hw-list`, `hw-q`, `trip-prog`.
 
 **Historique : la branche `history` n'est ecrite que par la CI** — jamais de commit manuel dessus ; la reconstruire si besoin avec `python -m pipeline.history backfill …` puis laisser la CI publier.
 
@@ -231,7 +231,7 @@ data.json              (~520 Ko brut, ~145 Ko gzip, seul fichier re-telecharge q
    "r":{"<index>":[i_carburant, jour depuis 1970, ...]},             (ruptures de moins de EXPORT_RUPTURE_MAX_AGE_DAYS)
    "roads":"roads.<hash>.json" (absent si aucune donnee autoroute), "sources":[{id, name, url, use, mode, status, detail, date}]}
 
-roads.<hash>.json      (~540 Ko brut, ~185 Ko gzip, charge seulement par les ecrans trajet / autoroute)
+roads.<hash>.json      (~750 Ko brut, ~250 Ko gzip, charge seulement par les ecrans trajet / autoroute)
   {"v":1, "built", "j":[[lat, lon, numero, nom, commune proche], ...],          sorties (OSM motorway_junction)
    "g":[[nom, libelle, lat, lon, flags, societe, c1, c2, c5], ...],             gares ; flags 1 = ouverte (forfait
         c1/c2/c5 en centimes, classes 1/2/5), 2 = sur la voie principale, 4 = position des cabines inconnue
@@ -241,13 +241,16 @@ roads.<hash>.json      (~540 Ko brut, ~185 Ko gzip, charge seulement par les ecr
 ```
 **Phase autoroutes (`pipeline/roads.py`, dans `generate.py`, jamais bloquante) :**
 ```
-junctions : Overpass motorway_junction (numero, nom ; sinon commune de la station la plus proche)
+junctions : Overpass motorway_junction (numero, nom ; sinon commune de la station la plus proche) ;
+            sorties sans numero ni nom gardees (voies express), sauf aires et bifurcations vers une autoroute
 tolls     : OpenTollData (gares + tarifs, ODbL) ← tarifs officiels APRR/AREA data.gouv.fr prioritaires
             + Overpass : cabines sur highway=motorway/trunk (voie principale) ou motorway_link (bretelle)
 highways  : IGN WFS route_numerotee_ou_nommee (Autoroute) → terminus (points les plus eloignes), hors
             parties etrangeres / outre-mer ; libelle = ville la plus importante (nb de stations) a 14 km
 cache     : datasets/roads-<partie>-<date>.json reutilise 7 jours sans requete ; au-dela nouvelle requete,
-            copie precedente en secours ; aucune copie → partie absente (fonction degradee)
+            copie precedente en secours ; aucune copie → partie absente (fonction degradee).
+            `PART_VERSION` : changer le filtrage d'une partie = incrementer sa version (sinon la CI garde
+            l'ancienne copie jusqu'a 7 jours)
 ```
 **Station hydratee :**
 ```js
@@ -295,7 +298,7 @@ js = open('templates/app.js').read() + ''.join(open(f).read() for f in glob.glob
 html = open('templates/index.html').read()
 js_ids = set(re.findall(r"\$\(['\"]([^'\"]+)['\"]\)", js)) | set(re.findall(r"getElementById\(['\"]([^'\"]+)['\"]\)", js))
 html_ids = set(re.findall(r'id="([^"]+)"', html))
-dynamic = {'footer-fuel-data-datetime', 'near-r', 'near-sort', 'near-results', 'near-best', 'near-map', 'zone-sort', 'zone-map', 'station-map', 'explore-map', 'exp-rank', 'hist-body', 'hist-chart', 'zone-chart', 'osm-slot', 'go-remember', 'tf-a', 'tf-b', 'tf-sugg', 'tf-recent', 'trip-live', 'trip-sum', 'trip-best', 'trip-list', 'trip-liters', 'trip-map', 'hw-status', 'hw-list', 'hw-q'}
+dynamic = {'footer-fuel-data-datetime', 'near-r', 'near-sort', 'near-results', 'near-best', 'near-map', 'zone-sort', 'zone-map', 'station-map', 'explore-map', 'exp-rank', 'hist-body', 'hist-chart', 'zone-chart', 'osm-slot', 'go-remember', 'tf-a', 'tf-b', 'tf-sugg', 'tf-recent', 'trip-live', 'trip-sum', 'trip-best', 'trip-list', 'trip-liters', 'trip-map', 'hw-status', 'hw-list', 'hw-q', 'trip-prog'}
 missing = js_ids - html_ids - dynamic
 inline = re.findall(r'\son[a-z]+="', html + js)
 print(f'ERREUR IDs manquants: {missing}' if missing else 'IDs OK')
@@ -346,7 +349,12 @@ cd build && python -m http.server 8000
 - **Vrai detour coherent** : un detour plus court que l'aller-retour a vol d'oiseau trahit une station accrochee a l'autoroute elle-meme → ignore (`applyReal`, `ok:false`), l'estimation reste affichee « (estime) ».
 - **GPS** : certains navigateurs renvoient `speed = 0` au lieu de « inconnue » (le deplacement mesure l'emporte) ; `POSITION_UNAVAILABLE` peut survenir au demarrage ou dans un tunnel : `sampleMotion` continue jusqu'au delai, seul un refus (code 1) l'arrete.
 - **Ecran quitte** : `leaveTrip()` (appele par `onScreenChange`) arrete le suivi GPS et invalide `state.tripReq` ; toute reponse asynchrone verifie son jeton avant d'ecrire dans le DOM.
-- **Redessin** : changer de carburant / litres / reglages ne recalcule pas l'itineraire (`state.trip.key` = route) ; les vrais detours sont gardes par station et sortie (`t.vias`).
+- **Redessin** : changer de carburant / litres / reglages ne recalcule pas l'itineraire (`state.trip.key` = route) ; les vrais detours sont gardes par station et sortie (`t.vias`), les trajets directs de reference par bornes (`t.directs`) ; projections des stations mises en cache sur le trace (`route.projCache`). La carte n'est pas recreee pendant le balayage (`opts.key`), seuls les marqueurs changent ; l'etat des sections repliables survit (`state.tripOpen`).
+- **Couloir sur tout le trajet** : aucune station du couloir n'est ecartee faute de sortie connue. « Type autoroutier » IGN ≠ autoroute : les voies express (N104, D301, N165… : numero non « A » et gratuites, `isMotorway()` faux) ont des acces directs, une station accolee a droite (< 150 m) est `route`. Une station « autoroute » de la source loin de toute chaussee d'autoroute est traitee comme ordinaire (la source en classe a tort). Chaque exclusion a une raison (`dropped` : `hors-horizon`, `trop-loin`, `autre-route`) verifiee par `tests/territory.mjs`.
+- **Vrai detour = via − direct du meme moteur** : la duree lue dans le grand trajet n'est pas comparable a un petit trajet recalcule (ecarts de plus d'une minute) ; bornes arrondies a 500 m pour partager le trajet direct entre stations voisines.
+- **Balayage** (`realPlan`) : les 8 meilleures, puis dans l'ordre du trajet la meilleure de chaque sortie et de chaque tranche de 10 km ; nouveau plan toutes les 10 evaluations ; 150 au plus (30 en economie de donnees). Une station survolee (apres 350 ms : la carte cadre l'etape) ou choisie passe en priorite dans la file IGN ; la vue reste sur l'etape jusqu'au bouton « Tout le trajet » de la carte. Une etape choisie sortie de la partie affichee du classement reste visible en encart (`pinnedHtml`).
+- **Leaflet et animations** : remplacer les marqueurs pendant un zoom anime leve `_leaflet_pos` ; la mise a jour sur place attend `moveend` (`renderMap`), les recadrages sont proteges.
+- **Delais IGN** : `TIMEOUT` (trajet 60 s — ~25 s pour 1 000 km avec pgr —, detour 12 s, WFS 10 s) ; une requete muette passe au moteur suivant, la file n'est jamais bloquee. Fichier autoroutes attendu 8 s au plus pour un trajet A → B (integre a son arrivee). Nominatim : 8 s, puis villes locales.
 
 **Python — zones de vigilance :**
 
@@ -366,7 +374,7 @@ cd build && python -m http.server 8000
 - **Tests** : tout test qui appelle `pipeline.main.main()` doit patcher `run_history_phase` (sinon reseau + modification du depot `.history` local) ; `generate_site` lance la phase autoroutes (reseau si pas de copie : `CARBUWEB_ROADS=0` ou patch de `run_roads_phase`).
 - **Sources de prix** : `download_price_sources()` tolere l'echec de l'une des deux (quotidien ou flux) ; `build_database` construit alors la base depuis la seule source presente. Telechargement via `<fichier>.part` puis `os.replace` (jamais de fichier partiel).
 - **Overpass** : trois requetes (stations, sorties, cabines de peage), toutes via `overpass_query()` (rotation des miroirs, pauses croissantes) ; souvent 502/504 aux heures chargees.
-- **Tarifs de peage** : OpenTollData est symetrique (A→B = B→A), stocke une fois (i < j). Les noms officiels APRR (data.gouv) sont rapproches par `norm_name()` (accents, ST/SAINT).
+- **Tarifs de peage** : OpenTollData est symetrique (A→B = B→A), stocke une fois (i < j). Une gare peut s'appeler « LE MANS NORD - LE MANS ZI NORD » dans la liste des gares et par l'une des parties dans les tarifs : alias normalises (`_gate_aliases`, `norm_name()` : accents, ST/SAINT, ponctuation), aussi pour les tarifs officiels APRR (data.gouv).
 
 **CSS/Build — zones de vigilance :**
 
@@ -397,6 +405,7 @@ python -m pipeline.history           # Mettre a jour l'historique depuis la data
 python -m pipeline.history backfill 2007 2008 [--zip 2008=chemin.zip]   # Importer des annees precises
 python -m pipeline.history rebuild-zones   # Recalculer toutes les moyennes de zone
 node --test tests/front.test.mjs     # Tests unitaires du front
+node tests/territory.mjs [filtre]    # Banc d'essai reseau : 23 trajets reels sur tout le territoire (couloir sans trou, aucune station perdue, peage coherent, vrais detours) ; apres un build
 ```
 
 **Variables d'environnement historique :** `CARBUWEB_HISTORY_DIR` (depot, defaut `.history/`, checkout de la branche en CI), `CARBUWEB_HISTORY` (`0` desactive), `CARBUWEB_HISTORY_BACKFILL` (annees passees importees par build, defaut 30 = toutes), `CARBUWEB_HISTORY_BACKFILL_BUDGET` (secondes, defaut 900, 0 = sans limite).
@@ -410,7 +419,7 @@ node --test tests/front.test.mjs     # Tests unitaires du front
 - Itineraires et vrais detours : IGN Geoplateforme `data.geopf.fr/navigation/itineraire` (navigateur, sans cle) ; chaussee sous la position : WFS BD TOPO `troncon_de_route` (navigateur)
 - Sorties d'autoroute : Overpass `highway=motorway_junction` ; peages : OpenTollData (`github.com/louis2038/OpenTollData`, ODbL : attribution dans « A propos » et le detail du peage) + `data.gouv.fr` « Tarifs autoroutes APRR » (Licence Ouverte) ; terminus : WFS IGN `route_numerotee_ou_nommee` — tous au build, caches 7 jours
 
-**Poids reseau (gzip) :** premiere visite ≈ 148 Ko (prix) + 358 Ko (stations) + ~75 Ko (HTML/CSS/JS) ; visite suivante sans nouveaux prix ≈ quelques requetes 304 ; nouveaux prix ≈ 148 Ko. Leaflet (~45 Ko) et Chart.js (~60 Ko) seulement si une carte / un graphique est affiche ; `roads.<hash>.json` (~185 Ko) seulement sur les ecrans trajet / autoroute ; un trajet ≈ 50-350 Ko de reponses IGN (trace) + ~5 Ko par vrai detour.
+**Poids reseau (gzip) :** premiere visite ≈ 148 Ko (prix) + 358 Ko (stations) + ~75 Ko (HTML/CSS/JS) ; visite suivante sans nouveaux prix ≈ quelques requetes 304 ; nouveaux prix ≈ 148 Ko. Leaflet (~45 Ko) et Chart.js (~60 Ko) seulement si une carte / un graphique est affiche ; `roads.<hash>.json` (~250 Ko) seulement sur les ecrans trajet / autoroute ; un trajet ≈ 2 traces IGN (rapide puis detaille, 50-350 Ko chacun) + ~5 Ko par vrai detour et par trajet direct de reference (150 au plus, 30 en economie de donnees).
 
 **Design system :**
 - Accent : `#2563eb` (bleu) ; polices systeme (aucun telechargement)

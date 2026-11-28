@@ -108,7 +108,11 @@ export function tollEvents(route, roads) {
     if (toll == null) { prev = null; continue; }
     if (prev != null && toll !== prev) {
       const s = route.cum[k], lat = route.lat[k], lon = route.lon[k];
-      const g = roads.nearGates(lat, lon, TRANSITION_KM)[0];
+      // Sur la chaussée principale, la gare est une barrière de voie principale ; sur une bretelle, une
+      // gare de bretelle (Crolles : barrière et gare de l'échangeur à quelques centaines de mètres).
+      const near = roads.nearGates(lat, lon, TRANSITION_KM);
+      const onRamp = /bretelle/i.test(st.nature || '') || /bretelle/i.test(route.steps[route.seg[Math.max(0, k - 1)]]?.nature || '');
+      const g = near.find(x => x.it.main === !onRamp && x.d <= 0.8) || near[0];
       ev.push({ s, gate: g?.it || null, kind: toll ? 'enter' : 'leave' });
     }
     prev = toll;

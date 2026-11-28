@@ -183,13 +183,24 @@
 .tb-c {
   display: flex;
   flex-direction: column;
-  gap: .25rem;
-  padding: .75rem .875rem;
   border: 1px solid var(--bd);
   border-radius: var(--rl);
   background: var(--sf);
+  overflow: hidden;
+}
+.tb-b {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .25rem;
+  width: 100%;
+  padding: .75rem .875rem;
+  border: 0;
+  background: none;
   color: inherit;
+  font: inherit;
   line-height: 1.35;
+  text-align: left;
 }
 .tb-best { border-color: color-mix(in oklab, var(--gn2) 50%, var(--bd)); background: var(--gb); }
 .tb-t { color: var(--t2); font-size: .75rem; font-weight: 700; letter-spacing: .02em; }
@@ -234,12 +245,23 @@
 .tl-opt {
   display: flex;
   flex-direction: column;
-  gap: .1875rem;
-  padding: .5rem .625rem;
   border: 1px solid var(--bd);
   border-radius: var(--r);
   background: var(--sf);
+  overflow: hidden;
+}
+.tl-opt-b {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: .1875rem;
+  width: 100%;
+  padding: .5rem .625rem;
+  border: 0;
+  background: none;
   color: inherit;
+  font: inherit;
+  text-align: left;
 }
 .tl-opt.is-main { box-shadow: var(--sh); }
 .tl-on { font-size: .875rem; }
@@ -267,3 +289,97 @@
 .src-warn { background: var(--amb); color: var(--am); }
 .src-err { background: var(--rb); color: var(--rd); }
 .src-idle { background: var(--bl); color: var(--t2); }
+
+/* Station sélectionnable : survol = aperçu de l'étape sur la carte, clic = étape choisie + actions */
+.tr-item { border-bottom: 1px solid var(--bl); }
+.tr-item:last-child { border-bottom: 0; }
+.tr-main {
+  width: 100%;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+}
+.tr-item .tr-main { border-bottom: 0; }
+.tb-b:hover, .tl-opt-b:hover, .tr-main:hover { background: var(--sf-2); }
+.tb-b:focus-visible, .tl-opt-b:focus-visible, .tr-main:focus-visible { outline: none; box-shadow: inset var(--fr); }
+.tr-item.is-sel, .tl-opt.is-sel, .tb-c.is-sel { box-shadow: inset 4px 0 0 var(--gn2); }
+.tr-item.is-sel { background: color-mix(in oklab, var(--gn2) 7%, var(--sf)); }
+.tl-opt.is-sel, .tb-c.is-sel { border-color: var(--gn2); }
+.sa {
+  display: flex;
+  flex-direction: column;
+  gap: .5rem;
+  padding: .625rem .875rem .75rem;
+  border-top: 1px dashed var(--bd);
+  background: color-mix(in oklab, var(--gn2) 6%, var(--sf));
+}
+.sa-sum { font-size: .8125rem; }
+.sa-wait { color: var(--t2); }
+.sa-btns { display: flex; flex-wrap: wrap; gap: .375rem; }
+.sa-btns .btn { min-height: 2.25rem; }
+@media (min-width: 1024px) { .sa-map { display: none; } }
+.tr-far { margin-top: .75rem; }
+.tr-far > summary { padding: .5rem 0; color: var(--t2); font-size: .875rem; font-weight: 650; cursor: pointer; }
+.tr-far .card-list { margin-top: .25rem; }
+
+/* Barre de progression et bande « tout le trajet » */
+.trip-prog:empty { display: none; }
+.tp {
+  display: flex;
+  flex-direction: column;
+  gap: .375rem;
+  margin-bottom: .75rem;
+  padding: .625rem .75rem;
+  border: 1px solid var(--bd);
+  border-radius: var(--rl);
+  background: var(--sf);
+}
+.tp-h { display: flex; justify-content: space-between; gap: .75rem; font-size: .8125rem; }
+.tp-l { font-weight: 650; }
+.tp.is-busy .tp-l::before {
+  content: "";
+  display: inline-block;
+  width: .625rem;
+  height: .625rem;
+  margin-right: .4375rem;
+  border: 2px solid var(--bd);
+  border-top-color: var(--ac);
+  border-radius: var(--rr);
+  vertical-align: -1px;
+  animation: spin .8s linear infinite;
+}
+.tp-n { color: var(--t2); font-variant-numeric: tabular-nums; }
+.tp-bar {
+  width: 100%;
+  height: .375rem;
+  border: 0;
+  border-radius: var(--rr);
+  background: var(--bl);
+  overflow: hidden;
+  appearance: none;
+}
+.tp-bar::-webkit-progress-bar { background: var(--bl); border-radius: var(--rr); }
+.tp-bar::-webkit-progress-value { background: var(--ac); border-radius: var(--rr); transition: width var(--dur-3) var(--ease); }
+.tp-bar::-moz-progress-bar { background: var(--ac); border-radius: var(--rr); }
+.tp-bar:indeterminate { background: linear-gradient(90deg, var(--bl) 0 30%, var(--ac) 30% 55%, var(--bl) 55%) 0 0 / 300% 100%; animation: tp-move 1.2s linear infinite; }
+.tp-bar:indeterminate::-webkit-progress-bar { background: transparent; }
+.tp-bar:indeterminate::-moz-progress-bar { background: transparent; }
+@keyframes tp-move { from { background-position: 100% 0; } to { background-position: -50% 0; } }
+.tp-strip { display: block; width: 100%; height: 1.125rem; }
+.tp-bg { fill: var(--bd-2); }
+.tp-range { fill: color-mix(in oklab, var(--ac) 8%, transparent); }
+.tp-hw { fill: color-mix(in oklab, var(--ac) 30%, var(--bl)); }
+.tp-t { fill: var(--t3); opacity: .55; }
+.tp-t.is-real { fill: var(--gn2); opacity: 1; }
+.tp-me { fill: var(--ac); }
+.tp-ax { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .75rem; color: var(--t2); font-size: .6875rem; }
+.tp-leg { display: inline-flex; flex-wrap: wrap; align-items: center; gap: .25rem; }
+.tp-k { display: inline-block; width: .5rem; height: .625rem; margin-left: .25rem; border-radius: 1px; }
+.tp-k-t { background: var(--t3); opacity: .55; }
+.tp-k-r { background: var(--gn2); }
+.tp-k-hw { width: .875rem; height: .375rem; background: color-mix(in oklab, var(--ac) 30%, var(--bl)); }
+@media (prefers-reduced-motion: reduce) { .tp-bar:indeterminate, .tp.is-busy .tp-l::before { animation: none; } }
+
+.tr-pin { margin-bottom: 1rem; }
+.tr-pin .card-list { border-color: var(--gn2); }

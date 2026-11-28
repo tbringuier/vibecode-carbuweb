@@ -15,6 +15,7 @@ CHANAS;Chanas;12;45.3211;4.8098;2;[3];;close;ASF
 PEAGE DE LANCON;Péage de Lançon;;43.58;5.18;2;[4];;close;ASF
 CONDRIEU;Condrieu;10;45.5055;4.8406;2;[5];;open;ASF
 SAINT ARNOULT;Saint-Arnoult;;48.57;1.93;1;[6];;close;Cofiroute
+LE MANS NORD - LE MANS ZI NORD;Le-Mans-ZI-Nord;;48.03;0.21;1;[7];;close;Cofiroute
 MARTINIQUE;X;;14.6;-61.0;1;[];;close;X
 """
 CLOSE = """name_from;name_to;distance;price1;price2;price3;price4;price5
@@ -23,6 +24,7 @@ CHANAS;PEAGE DE VIENNE;;4.2;7.3;10.7;12.0;2.6
 PEAGE DE VIENNE;PEAGE DE LANCON;;28,0;45.7;60.3;81.7;17.0
 CHANAS;PEAGE DE LANCON;;24.5;36.9;52.9;70.2;14.3
 CHANAS;INCONNUE;;1.0;1;1;1;1
+SAINT ARNOULT;LE MANS ZI NORD;;22.9;35;50;65;14
 """
 OPEN = """name;distance;price1;price2;price3;price4;price5
 CONDRIEU;;1,1;1.1;1.1;1.1;1.1
@@ -36,11 +38,11 @@ class JunctionTests(unittest.TestCase):
             {"lat": 45.3, "lon": 4.8, "tags": {"ref": "12"}},                              # doublon
             {"lat": 45.4, "lon": 4.8, "tags": {"name": "Aire de Saint-Rambert"}},         # aire
             {"lat": 45.5, "lon": 4.8, "tags": {"destination:ref": "A 47", "name": "Saint-Étienne"}},  # autoroute
-            {"lat": 45.6, "lon": 4.8, "tags": {}},                                         # anonyme
+            {"lat": 45.6, "lon": 4.8, "tags": {}},                                         # anonyme (voie express)
             {"lat": 45.7, "lon": 4.8, "tags": {"exit_to": "Vienne;Lyon"}},
             {"lat": 14.6, "lon": -61.0, "tags": {"ref": "3"}},                              # outre-mer
         ]
-        self.assertEqual(roads.parse_junctions(els), [[45.3, 4.8, "12", ""], [45.7, 4.8, "", "Vienne"]])
+        self.assertEqual(roads.parse_junctions(els), [[45.3, 4.8, "12", ""], [45.6, 4.8, "", ""], [45.7, 4.8, "", "Vienne"]])
 
 
 class TollTests(unittest.TestCase):
@@ -51,7 +53,8 @@ class TollTests(unittest.TestCase):
         self.assertTrue(gates["CONDRIEU"]["open"])
         self.assertEqual(pairs[("CHANAS", "PEAGE DE VIENNE")], [420, 730, 260])
         self.assertEqual(pairs[("PEAGE DE LANCON", "PEAGE DE VIENNE")], [2800, 4570, 1700], "virgule decimale")
-        self.assertEqual(len(pairs), 3, "paires symetriques fusionnees, gare inconnue ignoree")
+        self.assertEqual(pairs[("LE MANS NORD - LE MANS ZI NORD", "SAINT ARNOULT")], [2290, 3500, 1400], "alias « A - B »")
+        self.assertEqual(len(pairs), 4, "paires symetriques fusionnees, gare inconnue ignoree")
         official = "gare_entree,gare_sortie,distance_tarifaire_km,tarif_classe_1,tarif_classe_2,tarif_classe_3,tarif_classe_4,tarif_classe_5\n" \
                    "Péage de Vienne,Chanas,30,4.3,7.4,10.8,12.1,2.7\nST ARNOULT,CHANAS,500,50,60,70,80,30\nNULLE PART,CHANAS,1,1,1,1,1,1\n"
         self.assertEqual(roads.apply_official_prices(gates, pairs, official), 2)
@@ -140,10 +143,17 @@ class ResilienceTests(unittest.TestCase):
         self.assertEqual(self._status()["osm-sorties"], "ok")
 
     def test_recent_copy_skips_request(self):
-        self._write("2026-11-25", {"junctions": [[1, 2, "old", ""]]})
+        self._write("2026-11-25", {"junctions": [[1, 2, "old", ""]], "_v": roads.PART_VERSION["junctions"]})
         fetcher = mock.Mock(side_effect=AssertionError("ne doit pas etre appele"))
         self.assertEqual(roads.resolve_part("junctions", "osm-sorties", fetcher)["junctions"][0][2], "old")
         self.assertEqual(self._status()["osm-sorties"], "cache")
+
+    def test_outdated_version_is_refetched_but_kept_as_fallback(self):
+        self._write("2026-11-27", {"junctions": [[1, 2, "v1", ""]]})   # sans _v : version 1
+        data = roads.resolve_part("junctions", "osm-sorties", lambda: {"junctions": [[1, 2, "v2", ""]]})
+        self.assertEqual((data["junctions"][0][2], data["_v"]), ("v2", roads.PART_VERSION["junctions"]))
+        data = roads.resolve_part("junctions", "osm-sorties", mock.Mock(side_effect=AssertionError("cache du jour a jour")))
+        self.assertEqual(data["junctions"][0][2], "v2")
 
     def test_old_copy_is_fallback_when_source_fails(self):
         self._write("2026-10-01", {"junctions": [[1, 2, "old", ""]]})

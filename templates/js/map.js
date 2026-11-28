@@ -54,9 +54,15 @@ function pillIcon(L, cls, text, rank) {
   return L.divIcon({ className: 'mk-wrap', html, iconSize: [0, 0], iconAnchor: [0, 0], popupAnchor: [0, -34] });
 }
 
+// Leaflet chargé, et par carte : clé du contenu fixe (trajet), calque des marqueurs, calque de l'étape.
+let Lib = null;
+const extras = {};
+const pendingFocus = {};
+
 export function destroyMap(id) {
   const m = state.maps[id];
   if (m) { try { m.stop(); m.remove(); } catch { /* conteneur déjà retiré du DOM */ } delete state.maps[id]; }
+  delete extras[id];
 }
 
 // Tuiles haute définition (4× plus de données) seulement hors économie de données et hors réseau
@@ -80,7 +86,9 @@ export function showMapNow(id) { forced[id] = location.hash; const r = requests[
 /**
  * markers : [{lat, lon, label, sub, id, cls ('cheap'|'mid'|'dear'|''), rank, price}]
  * opts    : {center: {lat, lon, label, radiusKm}, line: [[lat, lon]…] (trajet), ends: [{lat, lon, label}] (départ, arrivée),
- *            me: {lat, lon} (position suivie)}
+ *            me: {lat, lon} (position suivie), key: identifiant du contenu fixe}
+ * Même `key` qu'à l'appel précédent (trajet inchangé) : seuls les marqueurs et la position sont
+ * remplacés, la vue (zoom, déplacement de l'utilisateur) est conservée.
  */
 export async function renderMap(id, markers, opts = {}) {
   requests[id] = { markers, opts };
@@ -91,8 +99,24 @@ export async function renderMap(id, markers, opts = {}) {
     markLive('cdn', false, e?.message || 'Leaflet non chargé');
     el.innerHTML = '<div class="map-empty">Carte indisponible (hors ligne ?)</div>'; return;
   }
+  Lib = L;
   const el2 = document.getElementById(id);
   if (!el2 || requests[id]?.markers !== markers) return;  // vue changée pendant le chargement
+  const prev = extras[id];
+  if (opts.key && prev?.key === opts.key && state.maps[id]?.getContainer() === el2) {
+    const m0 = state.maps[id];
+    // Pendant une animation (cadrage d'une étape), Leaflet ne supporte pas le remplacement des
+    // marqueurs (_leaflet_pos) : mise à jour reportée à la fin du mouvement.
+    if (m0._animatingZoom || m0._panAnim?._inProgress) {
+      m0.once('moveend', () => { if (requests[id]?.markers === markers) renderMap(id, markers, opts); });
+      return;
+    }
+    prev.markers.clearLayers();
+    addMarkers(L, prev.markers, markers);
+    prev.me?.remove(); prev.me = null;
+    if (opts.me) prev.me = meMarker(L, opts.me).addTo(state.maps[id]);
+    return;
+  }
   destroyMap(id);
   el2.classList.remove('map-off');
   el2.innerHTML = '';
@@ -115,8 +139,6 @@ export async function renderMap(id, markers, opts = {}) {
   m.on('mouseout', () => m.scrollWheelZoom.disable());
   state.maps[id] = m;
   const bounds = [];
-  const icons = {};
-  const icon = (c, lbl) => { const k = c + '|' + (lbl || ''); return icons[k] ||= pinIcon(L, c, lbl); };
   const c = opts.center;
   let circleBounds = null, lineBounds = null;
   if (opts.line?.length > 1) {
@@ -127,7 +149,7 @@ export async function renderMap(id, markers, opts = {}) {
     L.circleMarker([p.lat, p.lon], { radius: 8, color: '#fff', fillColor: i ? PIN.red : PIN.green, fillOpacity: 1, weight: 3 })
       .bindPopup(`<div class="pop-body"><b>${i ? 'Arrivée' : 'Départ'}</b><span class="pop-meta">${E(p.label || '')}</span></div>`).addTo(m);
   });
-  if (opts.me) L.circleMarker([opts.me.lat, opts.me.lon], { radius: 7, color: '#fff', fillColor: PIN.blue, fillOpacity: 1, weight: 3 }).bindPopup('<div class="pop-body"><b>Vous êtes ici</b></div>').addTo(m);
+  const me = opts.me ? meMarker(L, opts.me).addTo(m) : null;
   if (c) {
     if (c.radiusKm) {
       L.circle([c.lat, c.lon], { radius: c.radiusKm * 1000, color: PIN.blue, fillColor: PIN.blue, fillOpacity: .04, weight: 1.5, dashArray: '6 4', interactive: false }).addTo(m);
@@ -136,18 +158,9 @@ export async function renderMap(id, markers, opts = {}) {
     L.circleMarker([c.lat, c.lon], { radius: 7, color: '#fff', fillColor: PIN.blue, fillOpacity: 1, weight: 3 }).bindPopup(`<div class="pop-body"><b>${E(c.label || 'Point de recherche')}</b></div>`).addTo(m);
     bounds.push([c.lat, c.lon]);
   }
-  // Les moins chères passent au premier plan quand les pastilles se chevauchent.
-  const byPrice = markers.map((mk, i) => [Number.isFinite(mk.price) ? mk.price : Infinity, i]).sort((a, b) => a[0] - b[0]);
-  const zRank = new Array(markers.length);
-  let dot = null;
-  byPrice.forEach(([, i], r) => { zRank[i] = r; });
-  markers.forEach((mk, i) => {
-    const acts = mk.id ? `<span class="pop-acts">${mk.link !== false ? `<a class="pop-btn" href="#s/${encodeURIComponent(mk.id)}">Voir la station</a>` : ''}<button type="button" class="pop-btn pop-btn-2" data-act="go" data-id="${E(mk.id)}">Y aller</button></span>` : '';
-    const pop = `<div class="pop-body"><b>${E(mk.label)}</b>${mk.sub ? `<span class="pop-meta">${E(mk.sub)}</span>` : ''}${Number.isFinite(mk.price) ? `<b class="pop-price">${mk.fuel ? `${E(mk.fuel)} ` : ''}${fmtEur(mk.price)}</b>` : ''}${acts}</div>`;
-    const ic = mk.pill ? (zRank[i] < PILL_MAX ? pillIcon(L, mk.cls, mk.pill, mk.rank) : (dot ||= dotIcon(L))) : icon(CLS_PIN[mk.cls] || 'blue', mk.rank);
-    L.marker([mk.lat, mk.lon], { icon: ic, title: mk.pill ? `${mk.label} · ${mk.pill}` : mk.label, riseOnHover: true, zIndexOffset: (markers.length - zRank[i]) * 1000 }).bindPopup(pop).addTo(m);
-    bounds.push([mk.lat, mk.lon]);
-  });
+  const group = L.layerGroup().addTo(m);
+  bounds.push(...addMarkers(L, group, markers));
+  extras[id] = { key: opts.key || null, markers: group, me, lineBounds, focus: null };
   if (lineBounds) m.fitBounds(lineBounds, { padding: [24, 24] });
   else if (circleBounds) m.fitBounds(circleBounds, { padding: [12, 12] });
   else if (bounds.length > 1) m.fitBounds(bounds, { padding: [28, 28], maxZoom: 14 });
@@ -156,4 +169,75 @@ export async function renderMap(id, markers, opts = {}) {
   // Leaflet mesure son conteneur : recalcul après stabilisation de la mise en page.
   requestAnimationFrame(() => state.maps[id] === m && m.invalidateSize());
   setTimeout(() => state.maps[id] === m && m.invalidateSize(), 200);
+  if (pendingFocus[id] !== undefined) { const f = pendingFocus[id]; delete pendingFocus[id]; mapFocus(id, f); }
+}
+
+const meMarker = (L, p) => L.circleMarker([p.lat, p.lon], { radius: 7, color: '#fff', fillColor: PIN.blue, fillOpacity: 1, weight: 3 }).bindPopup('<div class="pop-body"><b>Vous êtes ici</b></div>');
+
+// Marqueurs dans un calque ; les moins chers passent au premier plan quand les pastilles se chevauchent.
+function addMarkers(L, group, markers) {
+  const byPrice = markers.map((mk, i) => [Number.isFinite(mk.price) ? mk.price : Infinity, i]).sort((a, b) => a[0] - b[0]);
+  const zRank = new Array(markers.length), bounds = [], icons = {};
+  const icon = (c, lbl) => { const k = c + '|' + (lbl || ''); return icons[k] ||= pinIcon(L, c, lbl); };
+  let dot = null, far = null;
+  byPrice.forEach(([, i], r) => { zRank[i] = r; });
+  markers.forEach((mk, i) => {
+    const acts = mk.id ? `<span class="pop-acts">${mk.link !== false ? `<a class="pop-btn" href="#s/${encodeURIComponent(mk.id)}">Voir la station</a>` : ''}<button type="button" class="pop-btn pop-btn-2" data-act="go" data-id="${E(mk.id)}">Y aller</button></span>` : '';
+    const pop = `<div class="pop-body"><b>${E(mk.label)}</b>${mk.sub ? `<span class="pop-meta">${E(mk.sub)}</span>` : ''}${Number.isFinite(mk.price) ? `<b class="pop-price">${mk.fuel ? `${E(mk.fuel)} ` : ''}${fmtEur(mk.price)}</b>` : ''}${acts}</div>`;
+    // `far` : station considérée mais au-delà du détour maximum (petit point gris).
+    const ic = mk.far ? (far ||= L.divIcon({ className: 'mk-wrap', html: '<span class="mk-dot mk-far"></span>', iconSize: [0, 0], iconAnchor: [0, 0], popupAnchor: [0, -8] }))
+      : mk.pill ? (zRank[i] < PILL_MAX ? pillIcon(L, mk.cls, mk.pill, mk.rank) : (dot ||= dotIcon(L))) : icon(CLS_PIN[mk.cls] || 'blue', mk.rank);
+    L.marker([mk.lat, mk.lon], { icon: ic, title: mk.pill ? `${mk.label} · ${mk.pill}` : mk.label, riseOnHover: true, zIndexOffset: mk.far ? -100000 : (markers.length - zRank[i]) * 1000 }).bindPopup(pop).addTo(group);
+    bounds.push([mk.lat, mk.lon]);
+  });
+  return bounds;
+}
+
+/**
+ * Étape mise en avant sur une carte déjà affichée (trajet avec une station ajoutée) :
+ * spec = {line: [[lat, lon]…] détour calculé, dash: [[lat, lon]…] détour estimé, point: {lat, lon},
+ *         fit: 'zoom' (cadrer l'étape) | 'pan' (la rendre visible sans changer le zoom)} ; null = retirer.
+ */
+export function mapFocus(id, spec) {
+  const m = state.maps[id], x = extras[id];
+  if (!m || !x || !Lib) { pendingFocus[id] = spec; return; }
+  x.focus?.remove(); x.focus = null;
+  if (!spec) return;
+  const L = Lib, g = L.layerGroup();
+  if (spec.line?.length > 1) {
+    L.polyline(spec.line, { color: '#fff', weight: 9, opacity: .9, interactive: false }).addTo(g);
+    L.polyline(spec.line, { color: PIN.green, weight: 5, opacity: 1, interactive: false }).addTo(g);
+  }
+  if (spec.dash?.length > 1) L.polyline(spec.dash, { color: PIN.green, weight: 4, opacity: .9, dashArray: '6 7', interactive: false }).addTo(g);
+  if (spec.point) L.circleMarker([spec.point.lat, spec.point.lon], { radius: 14, color: PIN.green, weight: 3, fillColor: PIN.green, fillOpacity: .15, interactive: false }).addTo(g);
+  g.addTo(m);
+  x.focus = g;
+  if (x.lineBounds && !x.allBtn) x.allBtn = fitAllControl(L, m, id);
+  const pts = [...(spec.line || []), ...(spec.dash || []), ...(spec.point ? [[spec.point.lat, spec.point.lon]] : [])];
+  if (!pts.length) return;
+  try {
+    if (spec.fit === 'zoom') m.fitBounds(L.latLngBounds(pts), { padding: [56, 56], maxZoom: 14 });
+    else if (spec.fit === 'pan' && spec.point && !m.getBounds().pad(-0.08).contains([spec.point.lat, spec.point.lon])) m.panTo([spec.point.lat, spec.point.lon]);
+  } catch { /* carte en cours de remplacement */ }
+}
+// Bouton « Tout le trajet » (cartes de trajet), dans la carte : retire l'étape et recadre.
+function fitAllControl(L, m, id) {
+  const Ctl = L.Control.extend({
+    onAdd() {
+      const b = L.DomUtil.create('button', 'map-style map-all');
+      b.type = 'button';
+      b.innerHTML = `${ICON.route} Tout le trajet`;
+      b.setAttribute('aria-label', 'Voir tout le trajet');
+      L.DomEvent.disableClickPropagation(b);
+      L.DomEvent.on(b, 'click', e => { L.DomEvent.preventDefault(e); mapFocus(id, null); mapFitAll(id); });
+      return b;
+    }
+  });
+  return new Ctl({ position: 'bottomleft' }).addTo(m);
+}
+
+// Recadre sur tout le trajet (après avoir regardé une étape).
+export function mapFitAll(id) {
+  const m = state.maps[id], x = extras[id];
+  try { if (m && x?.lineBounds) m.fitBounds(x.lineBounds, { padding: [24, 24] }); } catch { /* idem */ }
 }

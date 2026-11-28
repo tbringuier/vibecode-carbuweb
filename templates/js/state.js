@@ -212,6 +212,8 @@ export const state = {
   tripView: null,         // onglet des résultats : 'line' (sur le trajet) | 'rank' (classement)
   tripLiters: null,       // litres saisis sur l'écran (sinon véhicule / réglages)
   tripEntry: null,        // gare d'entrée choisie quand elle est inconnue (péage)
+  tripSel: null,          // station choisie dans les résultats (clé station|sortie) : étape sur la carte
+  tripOpen: {},           // sections repliables ouvertes (péage, stations considérées)
   motion: null,           // dernière mesure GPS {lat, lon, speed, heading, t}
   hwOrigin: 'start'       // mode autoroute manuel : départ au début de l'autoroute ou à ma position
 };

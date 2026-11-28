@@ -58,6 +58,9 @@ from .config import (
 log = logging.getLogger("carbuweb")
 
 ROAD_PARTS = ("junctions", "tolls", "highways")
+# Version du contenu de chaque partie : une copie en cache d'une version anterieure est re-telechargee
+# (sinon une correction du filtrage attendrait l'expiration du cache, 7 jours).
+PART_VERSION = {"junctions": 2, "tolls": 2, "highways": 1}
 PARIS = ZoneInfo("Europe/Paris")
 F_OPEN, F_MAIN, F_UNKNOWN = 1, 2, 4
 
@@ -134,9 +137,12 @@ def resolve_part(part, sid, fetcher, max_age=ROADS_MAX_AGE_DAYS):
             age = (date.fromisoformat(TODAY) - date.fromisoformat(copy[1])).days
         except ValueError:
             age = None
+    version = PART_VERSION.get(part, 1)
     if copy and age is not None and age < max_age:
         try:
             data = _load(copy[0])
+            if data.get("_v", 1) != version:
+                raise ValueError(f"version {data.get('_v', 1)} perimee (attendue {version})")
             note = "Copie du jour" if age == 0 else f"Copie de moins de {max_age} jours réutilisée (données peu changeantes)"
             sources.record(sid, "ok" if age == 0 else "cache", note, copy[1])
             _replay_sub_sources(data, "cache" if age else None, copy[1])
@@ -147,6 +153,7 @@ def resolve_part(part, sid, fetcher, max_age=ROADS_MAX_AGE_DAYS):
         data = fetcher()
         if not data or not any(v for k, v in data.items() if not k.startswith("_")):
             raise RuntimeError("réponse vide")
+        data["_v"] = version
         tmp = _part_path(part) + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
             json.dump(data, f, ensure_ascii=False, separators=(",", ":"))
@@ -185,7 +192,11 @@ _NOT_EXIT = re.compile(r"\b(aire|échangeur|echangeur|bifurcation|diffuseur de s
 
 
 def parse_junctions(elements):
-    """Noeuds motorway_junction -> [[lat, lon, numero, nom]] (sorties reelles, metropole)."""
+    """Noeuds motorway_junction -> [[lat, lon, numero, nom]] (sorties reelles, metropole).
+
+    Les sorties sans numero ni nom sont gardees (frequentes sur les voies express : N137, N165…),
+    sauf acces a une aire et bifurcation vers une autre autoroute.
+    """
     out = []
     seen = set()
     for el in elements:
@@ -198,7 +209,7 @@ def parse_junctions(elements):
         dref = str(tags.get("destination:ref") or "")
         if not ref:
             # Sans numero : acces a une aire ou bifurcation vers une autre autoroute -> ignore.
-            if not name or _NOT_EXIT.search(name) or re.match(r"^A ?\d", dref):
+            if (name and _NOT_EXIT.search(name)) or re.match(r"^A ?\d", dref):
                 continue
         key = (round(lat, 5), round(lon, 5))
         if key in seen:
@@ -252,15 +263,19 @@ def parse_toll_csvs(info_text, close_text, open_text):
             "op": (r.get("operator_osm") or "").strip()[:20],
             "booths": booths, "prices": None,
         }
+    # Une gare peut etre nommee « LE MANS NORD - LE MANS ZI NORD » dans la liste des gares et par l'une
+    # ou l'autre partie dans les tarifs : chaque partie (et le nom OSM) est un alias, compare normalise.
+    alias = _gate_aliases(gates)
+    resolve = lambda n: alias.get(norm_name(n))  # noqa: E731
     for r in csv.DictReader(io.StringIO(open_text), delimiter=";"):
-        g = gates.get((r.get("name") or "").strip())
+        g = gates.get(resolve(r.get("name")) or "")
         prices = [parse_euros(r.get(f"price{c}")) for c in (1, 2, 5)]
         if g and prices[0] is not None:
             g["prices"] = prices
     pairs = {}
     for r in csv.DictReader(io.StringIO(close_text), delimiter=";"):
-        a, b = (r.get("name_from") or "").strip(), (r.get("name_to") or "").strip()
-        if a == b or a not in gates or b not in gates:
+        a, b = resolve(r.get("name_from")), resolve(r.get("name_to"))
+        if not a or not b or a == b:
             continue
         prices = [parse_euros(r.get(f"price{c}")) for c in (1, 2, 5)]
         if prices[0] is None:
@@ -269,11 +284,22 @@ def parse_toll_csvs(info_text, close_text, open_text):
     return gates, pairs
 
 
+def _gate_aliases(gates):
+    """{nom normalise: nom de gare} : nom complet, chaque partie « A - B », nom OSM."""
+    alias = {}
+    for name, g in gates.items():
+        for a in [name, *name.split(" - "), g.get("label") or ""]:
+            k = norm_name(a)
+            if k:
+                alias.setdefault(k, name)
+    for name in gates:   # le nom exact l'emporte toujours sur un alias
+        alias[norm_name(name)] = name
+    return alias
+
+
 def apply_official_prices(gates, pairs, csv_text):
     """Tarifs officiels (data.gouv.fr, colonnes gare_entree/gare_sortie/tarif_classe_X) prioritaires."""
-    by_norm = {}
-    for name in gates:
-        by_norm.setdefault(norm_name(name), name)
+    by_norm = _gate_aliases(gates)
     n = 0
     for r in csv.DictReader(io.StringIO(csv_text)):
         a = by_norm.get(norm_name(r.get("gare_entree")))

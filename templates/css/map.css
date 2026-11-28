@@ -212,3 +212,6 @@
   box-shadow: 0 1px 3px rgb(0 0 0 / .35);
   cursor: pointer;
 }
+
+/* Station considérée mais au-delà du détour maximum (trajets) */
+.mk-dot.mk-far { left: -4px; top: -4px; width: 8px; height: 8px; border-width: 1px; background: #94a3b8; opacity: .75; box-shadow: none; }
