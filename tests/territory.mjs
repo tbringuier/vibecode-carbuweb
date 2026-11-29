@@ -6,7 +6,9 @@
 //   - aucune station du couloir écartée en silence (proposée, d'en face, ou écartée avec une raison) ;
 //   - pas de « trou » : une tranche de 10 km bordée de stations a au moins une station proposée ;
 //   - péage cohérent (connu, ou inconnu avec la raison ; jamais négatif ni NaN) ;
-//   - vrais détours IGN aboutis pour les premières stations du plan.
+//   - vrais détours IGN aboutis pour les premières stations du plan ;
+//   - itinéraires alternatifs (sans péage, sans autoroute, secours) : distincts les uns des autres, pas
+//     trop lents, analysés sans erreur, péage cohérent (ALTS=0 pour les sauter).
 import { readFileSync, existsSync } from 'node:fs';
 
 const B = new URL('../build/', import.meta.url);
@@ -59,10 +61,10 @@ let problems = 0;
 const rows = [];
 for (const [name, a, b] of only) {
   const t0 = Date.now();
-  let route;
+  let route, fast = null;
   try {
     // Comme l'appli : tracé rapide, puis détaillé (réessayé depuis les extrémités du rapide si besoin).
-    const fast = await IGN.route([a, b], { resources: ['bdtopo-osrm'] }).catch(() => null);
+    fast = await IGN.route([a, b], { resources: ['bdtopo-osrm'] }).catch(() => null);
     route = await IGN.route([a, b], { resources: ['bdtopo-pgr'] }).catch(() => null);
     if (!route && fast) route = await IGN.route([{ lat: fast.lat[0], lon: fast.lon[0] }, { lat: fast.lat.at(-1), lon: fast.lon.at(-1) }], { resources: ['bdtopo-pgr'] }).catch(() => null);
     route ||= fast || await IGN.route([a, b], { resources: ['bdtopo-valhalla'] });
@@ -111,12 +113,39 @@ for (const [name, a, b] of only) {
       if (r.ok && Number.isFinite(r.km) && Number.isFinite(r.min)) ok++; else { ko++; issues.push(`détour incohérent ${c.s.name} ${c.s.city} (${r.km.toFixed(2)} km)`); }
     } catch (e) { ko++; issues.push(`détour impossible ${c.s.name} ${c.s.city} (${e.kind || e.message})`); }
   }
+  // 5. Itinéraires alternatifs, comme l'appli (file 'alt', nouvel essai depuis les extrémités du tracé rapide).
+  let altTxt = '';
+  if (process.env.ALTS !== '0') {
+    const fn = (pts, o) => IGN.route(pts, { lane: 'alt', ...o }).catch(e => {
+      if (e?.kind !== 'nopath' || !fast?.lat) throw e;
+      return IGN.route([{ lat: fast.lat[0], lon: fast.lon[0] }, ...pts.slice(1, -1), { lat: fast.lat.at(-1), lon: fast.lon.at(-1) }], { lane: 'alt', ...o });
+    });
+    try {
+      const res = await T.alternatives([a, b], Promise.resolve(route), fn);
+      const kept = [route, ...res.filter(r => r.ok).map(r => r.route)];
+      for (const r of res.filter(x => x.ok)) {
+        const k = r.kind, ar = r.route;
+        if (ar.min > route.min * k.maxRatio + 1e-6) issues.push(`${k.id} trop lent (${Math.round(ar.min)} min)`);
+        for (const o of kept) if (o !== ar && T.sameAs(ar, o, k)) issues.push(`${k.id} identique à un autre itinéraire (${Math.round(T.routeShare(ar, o) * 100)} % commun)`);
+        const aan = T.analyze(ar, { fuel, stations: state.db.list, roads, detourMax });
+        const ab = roads?.hasTolls ? R.routeToll(ar, roads, { cls: 1 }) : null;
+        if (ab && (!Number.isFinite(ab.total) || ab.total < 0)) issues.push(`${k.id} : péage incohérent ${ab.total}`);
+        T.estimateExitTolls(aan, { roads, cls: 1, entry: null, baseToll: ab });
+        T.evaluate(aan, { liters: 50, conso: 6.5 });
+        if (aan.cands.some(c => !Number.isFinite(c.cost))) issues.push(`${k.id} : coût réel non calculé`);
+        r.n = aan.cands.filter(c => c.within).length;
+        r.toll = !ab ? 'n/a' : ar.resource !== 'bdtopo-pgr' ? 'non calculé' : !ab.parts.length ? '0 €' : ab.known ? `${ab.total.toFixed(2)} €` : 'inconnu';
+      }
+      altTxt = ` · itinéraires : ${res.filter(r => r.ok).map(r => `${r.kind.id} ${Math.round(r.route.km)} km ${Math.round(r.route.min)} min (péage ${r.toll}, ${r.n} st.)`).join(', ') || 'aucun autre'}${res.some(r => !r.ok) ? ` [écartés : ${res.filter(r => !r.ok).map(r => `${r.kind.id}=${r.why}`).join(' ')}]` : ''}`;
+      if (res.some(r => !r.ok && r.why === 'error' && !r.kind.fallback)) issues.push(`itinéraire alternatif impossible : ${res.filter(r => r.why === 'error').map(r => `${r.kind.id} (${r.err?.kind || r.err?.message})`).join(', ')}`);
+    } catch (e) { issues.push(`itinéraires alternatifs : ${e.message}`); }
+  }
   const within = an.cands.filter(c => c.within).length;
   const n8 = Array(8).fill(0);
   for (const c of an.cands) n8[Math.min(7, Math.floor(c.at / end * 8))]++;
   if (issues.length) problems++;
   const mark = issues.length ? '✕' : '✓';
-  console.log(`${mark} ${name} — ${route.resource} ${Math.round(route.km)} km en ${(tRoute / 1000).toFixed(1)} s · péage ${tollTxt} · ${within} accessibles, ${an.cands.length - within} considérées, ${an.opposite.length} d'en face, ${an.exits.length} sorties · détours réels ${ok}/${ok + ko} · analyse ${tFirst.toFixed(0)} puis ${tAgain.toFixed(0)} ms · par huitième : ${n8.join(' ')}${closeDropped.length ? ` · ${closeDropped.length} proche(s) écartée(s) (${[...new Set(closeDropped.map(x => x.reason))].join(', ')})` : ''}`);
+  console.log(`${mark} ${name} — ${route.resource} ${Math.round(route.km)} km en ${(tRoute / 1000).toFixed(1)} s · péage ${tollTxt} · ${within} accessibles, ${an.cands.length - within} considérées, ${an.opposite.length} d'en face, ${an.exits.length} sorties · détours réels ${ok}/${ok + ko} · analyse ${tFirst.toFixed(0)} puis ${tAgain.toFixed(0)} ms · par huitième : ${n8.join(' ')}${closeDropped.length ? ` · ${closeDropped.length} proche(s) écartée(s) (${[...new Set(closeDropped.map(x => x.reason))].join(', ')})` : ''}${altTxt}`);
   issues.forEach(i => console.log(`    ! ${i}`));
   rows.push({ name, issues: issues.length });
 }

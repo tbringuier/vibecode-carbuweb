@@ -360,3 +360,128 @@ test('IGN muet : délai dépassé, moteur suivant, file jamais bloquée', async 
   setTimeout(() => ac.abort(), 20);
   await assert.rejects(p, e => e.name === 'AbortError');
 });
+
+// ---------------------------------------------------------------------------
+// Itinéraires alternatifs (trajet A → B : le plus rapide, sans péage, sans autoroute, secours)
+// ---------------------------------------------------------------------------
+
+// Trajet vers le sud le long d'un méridien (lon), de lat a à lat b, avec étapes éventuelles.
+const south = (lon, a = 45, b = 44, n = 21) => Array.from({ length: n }, (_, i) => [a + (b - a) * i / (n - 1), lon]);
+const mkRoute = (pts, min, extra = {}) => G.buildRoute([{ pts, km: 0, min, ref: '', toll: false, hw: false, ...extra }], { min, resource: 'bdtopo-pgr' });
+
+test('itinéraires alternatifs : ressemblance des tracés, point décalé, aller-retour retiré', () => {
+  const a = mkRoute(south(5), 60);
+  assert.equal(G.overlapShare(a, mkRoute(south(5), 60)), 1, 'même tracé');
+  assert.equal(G.overlapShare(a, mkRoute(south(5.05), 60)), 0, 'tracé parallèle à ~4 km : aucun tronçon commun');
+  // Moitié commune puis bifurcation vers l'est.
+  const half = mkRoute([...south(5, 45, 44.5, 11), ...Array.from({ length: 10 }, (_, i) => [44.5 - (i + 1) * 0.05, 5 + (i + 1) * 0.05])], 60);
+  const sh = G.overlapShare(half, a);
+  assert.ok(sh > 0.3 && sh < 0.55, `moitié commune (${sh.toFixed(2)})`);
+  const o = G.offsetPoint(45, 5, 90, 10);
+  assert.ok(Math.abs(o.lat - 45) < 1e-9 && Math.abs(H.hav(45, 5, o.lat, o.lon) - 10) < 0.05, '10 km plein est');
+  // Point de passage accroché à une impasse : aller-retour de 1 km vers l'est au km 55, retiré.
+  const spurPts = [...south(5, 45, 44.5, 11), [44.5, 5.00635], [44.5, 5.0127], [44.5, 5.00635], [44.5, 5], ...south(5, 44.5, 44, 11).slice(1)];
+  const r = mkRoute(spurPts, 60);
+  const sp = G.spurAt(r, 44.5, 5.0127);
+  assert.ok(Math.abs(sp.km - 2) < 0.05, `aller-retour de 2 km (${sp.km.toFixed(2)})`);
+  assert.equal(G.spurAt(a, 44.5, 5.05).km, 0, 'pas d’aller-retour sur un tracé droit');
+  const cut = G.cutSpur(r, sp);
+  assert.equal(cut.lat.length, r.lat.length - 4);
+  assert.equal(cut.seg.length, cut.lat.length - 1);
+  assert.ok(Math.abs(cut.cum.at(-1) - a.cum.at(-1)) < 0.01 && Math.abs(cut.km - (r.km - sp.km)) < 1e-9, 'longueur sans l’impasse');
+  assert.ok(cut.cum.every((v, i) => !i || v >= cut.cum[i - 1]) && cut.tm.every((v, i) => !i || v >= cut.tm[i - 1]), 'distances et durées croissantes');
+  assert.ok(G.project(cut, 44.25, 5.001, 1), 'index spatial reconstruit');
+});
+
+test('itinéraires alternatifs : verdicts, point de passage de l’itinéraire bis, grands axes', () => {
+  const main = mkRoute(south(5), 60), kind = T.ALT_KINDS.find(k => k.id === 'peage');
+  assert.deepEqual(T.altVerdict(mkRoute(south(5), 70), [main], kind), { ok: false, why: 'same', same: 0 });
+  assert.equal(T.altVerdict(mkRoute(south(5.05), 200), [main], kind).why, 'slow', 'plus de 3 fois plus long');
+  assert.equal(T.altVerdict(mkRoute(south(5.05), 90), [main], kind).ok, true);
+  // Symétrique : un tracé contenu dans un plus long (même chemin + crochet) est le même itinéraire.
+  const loop = mkRoute([...south(5, 45, 44.6, 9), [44.55, 5.3], [44.45, 5.3], ...south(5, 44.4, 44, 9)], 90);
+  const inner = mkRoute(south(5), 60);
+  assert.ok(G.overlapShare(loop, inner) < T.ALT_SAME && G.overlapShare(inner, loop) >= T.ALT_SAME, 'recouvrement asymétrique');
+  assert.equal(T.altVerdict(loop, [inner], kind).why, 'same');
+  // Itinéraire payant sur un court passage (viaduc) : « sans péage » presque identique reste proposé.
+  const viaduc = G.buildRoute([{ pts: south(5, 45, 44.5, 11), km: 55, min: 30, ref: 'A75', toll: false, hw: true }, { pts: south(5, 44.5, 44.45, 3), km: 5.5, min: 3, ref: 'A75', toll: true, hw: true }, { pts: south(5, 44.45, 44, 10), km: 50, min: 27, ref: 'A75', toll: false, hw: true }], { min: 60 });
+  const town = mkRoute([...south(5, 45, 44.5, 11), [44.475, 5.03], ...south(5, 44.45, 44, 10)], 70);
+  assert.ok(T.hasToll(viaduc) && !T.hasToll(town));
+  assert.equal(T.altVerdict(town, [viaduc], kind).ok, true, 'détour par la ville pour éviter le viaduc payant');
+  assert.equal(T.altVerdict(town, [viaduc], T.ALT_KINDS.find(k => k.id === 'autoroute')).why, 'same', 'règle ordinaire pour les autres candidats');
+  const court = T.ALT_KINDS.find(k => k.id === 'court');
+  assert.equal(T.altVerdict(mkRoute(south(5.05), 70), [main], court).why, 'longer', '« le plus court » doit l’être vraiment');
+  // Vers le sud, la gauche est à l'est ; décalage de 20 % des 111 km à vol d'oiseau.
+  const g = T.bisVia(main, 1), d = T.bisVia(main, -1);
+  assert.ok(g.lon > 5 && d.lon < 5 && Math.abs(g.lat - 44.5) < 0.01);
+  assert.ok(Math.abs(H.hav(44.5, 5, g.lat, g.lon) - 22.2) < 0.3);
+  // Contraintes au format attendu par l'IGN (importance : nombre, sinon « NOT a number »).
+  assert.deepEqual(kind.constraints, [{ constraintType: 'banned', key: 'waytype', operator: '=', value: 'autoroute' }]);
+  assert.equal(typeof court.constraints[0].value, 'number');
+  const steps = [['N7', 30], ['A7', 60], ['D1', 5], ['', 5]].map(([ref, km], i) => ({ pts: south(5, 45 - i * 0.2, 44.8 - i * 0.2, 3), km, min: km, ref, toll: false, hw: false }));
+  assert.deepEqual(T.mainRoads(G.buildRoute(steps, { km: 100 })), ['N7', 'A7'], 'numéros ≥ 15 % du trajet, dans l’ordre du trajet');
+});
+
+test('itinéraires alternatifs : candidats lancés d’avance, secours seulement si besoin, au plus 3', async () => {
+  const main = mkRoute(south(5), 60);
+  let mainDone = false;
+  const calls = [];
+  const byKind = {
+    autoroute: () => mkRoute(south(5.1), 150),                       // distinct
+    peage: () => mkRoute(south(5), 61),                              // identique au plus rapide (trajet sans péage)
+    court: () => mkRoute(south(4.95), 70),                           // plus long : écarté
+  };
+  const fn = async (pts, o) => {
+    const k = o.optimization === 'shortest' ? 'court' : o.constraints?.[0]?.key === 'nature' ? 'autoroute' : o.constraints ? 'peage' : 'bis';
+    calls.push({ k, early: !mainDone, n: pts.length });
+    if (k === 'bis') {
+      const via = pts[1];
+      // Côté gauche : impasse de 3 km (refusé) ; côté droit : vrai détour par le point.
+      if (via.lon > 5) return mkRoute([...south(5, 45, 44.5, 11), [44.5, 5.019], [44.5, 5.038], [44.5, 5.019], ...south(5, 44.5, 44, 11)], 70);
+      return mkRoute([[45, 5], [44.75, 4.9], [via.lat, via.lon], [44.25, 4.9], [44, 5]], 80);
+    }
+    return byKind[k]();
+  };
+  const mainP = new Promise(res => setTimeout(() => { mainDone = true; res(main); }, 20));
+  const seen = [];
+  const out = await T.alternatives([{ lat: 45, lon: 5 }, { lat: 44, lon: 5 }], mainP, fn, { onUpdate: l => seen.push(l.length) });
+  assert.deepEqual(calls.filter(c => c.early).map(c => c.k).sort(), ['autoroute', 'peage'], 'les deux candidats principaux partent avec le plus rapide');
+  assert.deepEqual(out.map(r => [r.kind.id, r.ok, r.why || '']), [['peage', false, 'same'], ['autoroute', true, ''], ['court', false, 'longer'], ['bis-g', false, 'detour'], ['bis-d', true, '']]);
+  assert.equal(calls.find(c => c.k === 'bis').n, 3, 'départ, point de passage, arrivée');
+  assert.deepEqual(seen, [1, 2, 3, 4, 5], 'affichage mis à jour à chaque candidat');
+  // Deux itinéraires distincts trouvés d'emblée : aucun secours demandé.
+  calls.length = 0;
+  byKind.peage = () => mkRoute(south(5.05), 90);
+  const out2 = await T.alternatives([{ lat: 45, lon: 5 }, { lat: 44, lon: 5 }], Promise.resolve(main), fn);
+  assert.deepEqual(out2.map(r => r.kind.id), ['peage', 'autoroute']);
+  assert.ok(!calls.some(c => c.k === 'court' || c.k === 'bis'));
+  // Service en panne pour un candidat : noté, les suivants sont essayés ; annulation propagée.
+  byKind.peage = () => { throw Object.assign(new Error('HTTP 502'), { kind: 'http' }); };
+  const out3 = await T.alternatives([{ lat: 45, lon: 5 }, { lat: 44, lon: 5 }], Promise.resolve(main), fn);
+  assert.deepEqual([out3[0].why, out3[1].ok], ['error', true]);
+  byKind.peage = () => { throw new DOMException('Annulé', 'AbortError'); };
+  await assert.rejects(T.alternatives([{ lat: 45, lon: 5 }, { lat: 44, lon: 5 }], Promise.resolve(main), fn), e => e.name === 'AbortError');
+});
+
+test('IGN : contraintes et critère transmis, file des itinéraires alternatifs indépendante', async () => {
+  const doc = fx('ign-detour-chanas.json.gz');
+  const urls = [];
+  let release;
+  globalThis.fetch = async url => {
+    const u = new URL(url);
+    urls.push(u);
+    if (u.searchParams.get('start').startsWith('1.')) await new Promise(r => { release = r; });   // calcul long (file principale)
+    return { ok: true, status: 200, json: async () => doc };
+  };
+  const slow = IGN.route([{ lat: 45, lon: 1 }, { lat: 44, lon: 1 }], { resources: ['bdtopo-pgr'] });
+  while (!release) await new Promise(r => setTimeout(r, 10));   // calcul long effectivement parti
+  const kind = T.ALT_KINDS.find(k => k.id === 'court');
+  const alt = await IGN.route([{ lat: 45, lon: 2 }, { lat: 44, lon: 2 }], { lane: 'alt', resources: ['bdtopo-pgr'], optimization: kind.optimization, constraints: kind.constraints });
+  assert.ok(alt.lat.length > 1, 'servi pendant le calcul long de la file principale');
+  const u = urls.find(x => x.searchParams.get('start').startsWith('2.'));
+  assert.equal(u.searchParams.get('optimization'), 'shortest');
+  assert.deepEqual(JSON.parse(u.searchParams.get('constraints')), { constraintType: 'banned', key: 'importance', operator: '>=', value: 4 });
+  assert.equal(urls.find(x => x.searchParams.get('start').startsWith('1.')).searchParams.get('constraints'), null, 'sans contrainte par défaut');
+  release();
+  await slow;
+});

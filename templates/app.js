@@ -19,7 +19,7 @@ import { openSettings, closeSettings, onDefaultRadius, onMaxAge, onTheme, onData
 import { openGoSheet, onGoApp } from './js/directions.js';
 import { closeDialog, topDialog, trapFocus } from './js/dialog.js';
 import { showMapNow } from './js/map.js';
-import { renderTripForm, renderTrip, renderHighwayForm, renderHighway, renderHighwayList, onTripInput, pickPlace, pickFirstPlace, useMyPosition, swapPlaces, submitTrip, detectHighway, setHwOrigin, onTripEntry, onTripLiters, setTripView, retryTrip, rerenderTrip, recalcFromHere, leaveTrip, openTripSettings, homeHighwayBanner, hoverStop, focusStop, showTripMap, toggleTripOpen } from './js/tripview.js';
+import { renderTripForm, renderTrip, renderHighwayForm, renderHighway, renderHighwayList, onTripInput, pickPlace, pickFirstPlace, useMyPosition, swapPlaces, submitTrip, detectHighway, setHwOrigin, onTripEntry, onTripLiters, setTripView, retryTrip, rerenderTrip, recalcFromHere, leaveTrip, openTripSettings, homeHighwayBanner, hoverStop, focusStop, showTripMap, toggleTripOpen, selectAlt, startAltsNow } from './js/tripview.js';
 
 applyTheme();
 
@@ -81,6 +81,8 @@ const CLICK = {
   'trip-focus': el => focusStop(el),
   'trip-map-view': () => showTripMap(),
   'trip-open': el => toggleTripOpen(el),
+  'trip-alt': el => selectAlt(el),
+  'trip-alts-go': () => startAltsNow(),
   'hw-origin': el => setHwOrigin(d(el).v),
   'fav-current': () => toggleCurrent(),
   'fav-place': el => togglePlace(+d(el).lat, +d(el).lon, d(el).name),

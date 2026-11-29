@@ -9,27 +9,32 @@ import { markLive } from './sources.js';
 const ROUTE_URL = 'https://data.geopf.fr/navigation/itineraire';
 const WFS_URL = 'https://data.geopf.fr/wfs/ows';
 export const RESOURCES = ['bdtopo-pgr', 'bdtopo-osrm', 'bdtopo-valhalla'];
-const GAP_MS = 350;
+const GAP_MS = 350;      // entre la fin d'une requête et la suivante, dans une même file
+const START_MS = 250;    // entre deux départs, toutes files confondues (IGN : 5 requêtes/s par adresse IP au plus)
 
-// File d'attente : une requête à la fois, espacées de GAP_MS. Les demandes prioritaires (station
-// survolée ou choisie) passent devant le balayage des vrais détours.
-const queue = { hi: [], lo: [] };
-let running = false, last = 0;
-function queued(fn, hi = false) {
-  return new Promise((resolve, reject) => { (hi ? queue.hi : queue.lo).push({ fn, resolve, reject }); pump(); });
+// Files d'attente : une requête à la fois par file, espacées de GAP_MS. Les demandes prioritaires (station
+// survolée ou choisie) passent devant le balayage des vrais détours. Les itinéraires alternatifs ont leur
+// propre file (`lane: 'alt'`) : un calcul long (25 s pour 1 000 km) ne bloque pas les vrais détours.
+const lanes = {};
+let lastStart = 0;
+const lane = name => (lanes[name] ||= { hi: [], lo: [], running: false, last: 0 });
+function queued(fn, hi = false, name = 'main') {
+  const q = lane(name);
+  return new Promise((resolve, reject) => { (hi ? q.hi : q.lo).push({ fn, resolve, reject }); pump(q); });
 }
-async function pump() {
-  if (running) return;
-  running = true;
-  while (queue.hi.length || queue.lo.length) {
-    const job = queue.hi.shift() || queue.lo.shift();
-    const wait = last + GAP_MS - Date.now();
-    if (wait > 0) await new Promise(r => setTimeout(r, wait));
-    try { job.resolve(await job.fn()); } catch (e) { job.reject(e); } finally { last = Date.now(); }
+async function pump(q) {
+  if (q.running) return;
+  q.running = true;
+  while (q.hi.length || q.lo.length) {
+    const job = q.hi.shift() || q.lo.shift();
+    // Une autre file a pu partir pendant l'attente : nouveau contrôle avant de lancer.
+    for (let wait; (wait = Math.max(q.last + GAP_MS, lastStart + START_MS) - Date.now()) > 0;) await new Promise(r => setTimeout(r, wait));
+    lastStart = Date.now();
+    try { job.resolve(await job.fn()); } catch (e) { job.reject(e); } finally { q.last = Date.now(); }
   }
-  running = false;
+  q.running = false;
 }
-export const queueLength = () => queue.hi.length + queue.lo.length;
+export const queueLength = () => Object.values(lanes).reduce((n, q) => n + q.hi.length + q.lo.length, 0);
 
 class RouteError extends Error { constructor(msg, kind) { super(msg); this.kind = kind; } }
 
@@ -88,21 +93,24 @@ function stepOf(s, resource) {
 
 /**
  * Itinéraire entre des points [{lat, lon}, …] (départ, étapes, arrivée).
- * `resources` : moteurs à essayer dans l'ordre ; `priority` : passe devant les requêtes en attente.
- * Lève une RouteError si aucun ne répond.
+ * `resources` : moteurs à essayer dans l'ordre ; `priority` : passe devant les requêtes en attente ;
+ * `optimization` : 'fastest' (plus rapide) ou 'shortest' (plus court) ; `constraints` : contraintes IGN
+ * [{constraintType, key, operator, value}] (3 au plus ; `waytype` seul est compris par tous les moteurs) ;
+ * `lane` : file d'attente ('main' ou 'alt'). Lève une RouteError si aucun moteur ne répond.
  */
-export async function route(points, { signal, resources = RESOURCES, priority = false, timeout = TIMEOUT.route } = {}) {
+export async function route(points, { signal, resources = RESOURCES, priority = false, timeout = TIMEOUT.route, optimization = 'fastest', constraints = null, lane: ln = 'main' } = {}) {
   let lastErr = null;
   for (const resource of resources) {
     const q = new URLSearchParams({
-      resource, start: pt(points[0]), end: pt(points[points.length - 1]), profile: 'car', optimization: 'fastest',
+      resource, start: pt(points[0]), end: pt(points[points.length - 1]), profile: 'car', optimization,
       geometryFormat: 'polyline', getSteps: 'true', getBbox: 'false', distanceUnit: 'kilometer', timeUnit: 'minute', crs: 'EPSG:4326'
     });
     if (points.length > 2) q.set('intermediates', points.slice(1, -1).map(pt).join('|'));
     if (resource === 'bdtopo-pgr') q.set('waysAttributes', 'cpx_numero|acces_vehicule_leger|nature');
+    if (constraints?.length) q.set('constraints', constraints.map(c => JSON.stringify(c)).join('|'));
     try {
       if (signal?.aborted) throw new DOMException('Annulé', 'AbortError');
-      const doc = await queued(() => getJSON(`${ROUTE_URL}?${q}`, signal, 2, timeout), priority);
+      const doc = await queued(() => getJSON(`${ROUTE_URL}?${q}`, signal, 2, timeout), priority, ln);
       const steps = (doc.portions || []).flatMap(p => p.steps || []).map(s => stepOf(s, resource));
       if (!steps.some(s => s.pts.length) && doc.geometry) steps.splice(0, steps.length, { km: doc.distance, min: doc.duration, ref: '', toll: null, hw: false, name: '', pts: decodePolyline(String(doc.geometry)) });
       const r = buildRoute(steps, { km: +doc.distance, min: +doc.duration, resource });

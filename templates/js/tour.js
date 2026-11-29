@@ -76,7 +76,7 @@ export function tourSlides(ex = samplePrices(), count = state.db?.list.length ||
     },
     {
       key: 'trip', short: 'Trajet', title: 'Le meilleur plein sur votre trajet',
-      text: 'Indiquez un départ et une arrivée\u00a0: les stations du chemin sont classées par <b>coût réel du plein</b>, carburant du détour et péage compris.',
+      text: 'Indiquez un départ et une arrivée\u00a0: jusqu’à <b>3 itinéraires</b> (le plus rapide, sans péage, sans autoroute) et toutes leurs stations, classées par <b>coût réel du plein</b>, carburant du détour et péage compris.',
       art: `<div class="ob-stage">
         <svg class="ob-svg" viewBox="0 0 320 180">
           <path class="ob-route-bg" d="${ROUTE}"/><path class="ob-route" pathLength="1" d="${ROUTE}"/>

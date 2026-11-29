@@ -105,8 +105,9 @@ def _http(url, **kw):
     return fetch(url, timeout=kw.pop("timeout", 120), retries=kw.pop("retries", 3), **kw)
 
 
-def _part_path(part, day=TODAY):
-    return os.path.join(DATASETS_DIR, f"{ROADS_FILE_PREFIX}{part}-{day}.json")
+def _part_path(part, day=None):
+    # Date lue a l'appel (et non figee a l'import) : TODAY peut etre remplace (tests).
+    return os.path.join(DATASETS_DIR, f"{ROADS_FILE_PREFIX}{part}-{day or TODAY}.json")
 
 
 def _latest_copy(part):

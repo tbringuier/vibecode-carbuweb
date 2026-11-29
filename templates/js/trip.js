@@ -12,7 +12,7 @@
 // (tripview.js) pour les meilleures stations : `applyReal()`.
 import { hav, angleDiff, bearing } from './helpers.js';
 import { visiblePrice } from './freshness.js';
-import { project, pointAt, timeAt, sAfter, stepAt, routeIndex } from './geo.js';
+import { project, pointAt, timeAt, sAfter, stepAt, routeIndex, overlapShare, offsetPoint, spurAt, cutSpur } from './geo.js';
 import { tollEvents, priceEvents, startsOnToll } from './roads.js';
 
 export const ROAD_F = 1.3;           // distance routière ≈ vol d'oiseau × 1,3 (petits trajets)
@@ -293,6 +293,108 @@ export function progressOf(route, lat, lon, lastS = 0) {
   const k0 = Math.max(0, route.cum.findIndex(x => x >= lastS - 2));
   const p = project(route, lat, lon, 0.35, [k0, route.seg.length]) || project(route, lat, lon, 0.35);
   return p ? p.s : null;
+}
+
+// ---------------------------------------------------------------------------
+// Itinéraires alternatifs (trajet A → B) : jusqu'à 3 tracés différents, chacun avec ses stations
+// ---------------------------------------------------------------------------
+//
+// L'IGN ne propose pas d'« itinéraires alternatifs » : ils sont obtenus par des contraintes de calcul
+// (comme « Éviter les péages / les autoroutes » des GPS). Candidats, dans l'ordre :
+//   'peage'     sans péage : autoroutes payantes interdites (`waytype=autoroute` : 0 km payant, les
+//               autoroutes gratuites restent permises — vérifié sur Paris → Lyon : A77 puis N7) ;
+//   'autoroute' sans autoroute ni voie rapide (`nature=type_autoroutier` interdite) ;
+// puis, seulement si l'un d'eux se confond avec un itinéraire déjà retenu (trajet sans péage, Metz → Nancy) :
+//   'court'     le plus court par les routes principales (importance 1 à 3), gardé s'il est plus court ;
+//   'bis-g/-d'  itinéraire bis : passage forcé par un point décalé de 20 % de la distance à gauche / à
+//               droite du milieu du trajet (aller-retour en impasse retiré, refusé au-delà de 2 km).
+// Un candidat est écarté s'il partage plus de ALT_SAME de son tracé avec un itinéraire retenu, ou s'il
+// est trop lent (maxRatio × la durée du plus rapide). Exception : « sans péage » face à un itinéraire
+// payant ne diffère parfois que par un court passage (viaduc de Millau sur l'A75 gratuite) ; il reste
+// proposé tant qu'il n'est pas quasi identique (ALT_SAME_TOLL) : c'est précisément le péage qui change.
+// La comparaison est symétrique : un itinéraire presque entièrement contenu dans un autre (« sans péage »
+// de 96 km inclus dans « sans autoroute » de 103 km, Annecy → Chamonix) est le même.
+export const ALT_SAME = 0.8, ALT_SAME_TOLL = 0.98;
+export const hasToll = route => route.steps.some(st => st.toll === true && st.km > 0.2);
+export const routeShare = (a, b) => Math.max(overlapShare(a, b), overlapShare(b, a));
+// Même itinéraire, au sens du candidat `kind` (exception « sans péage » face à un itinéraire payant).
+export const sameAs = (route, other, kind) => routeShare(route, other) >= (kind.noToll && !hasToll(route) && hasToll(other) ? ALT_SAME_TOLL : ALT_SAME);
+const BANNED = (key, operator, value) => ({ constraintType: 'banned', key, operator, value });
+export const MAIN_KIND = { id: 'rapide', label: 'Le plus rapide', desc: 'Autoroutes comprises' };
+export const ALT_KINDS = [
+  { id: 'peage', label: 'Sans péage', desc: 'Autoroutes payantes évitées', constraints: [BANNED('waytype', '=', 'autoroute')], resources: ['bdtopo-pgr', 'bdtopo-osrm'], maxRatio: 3, noToll: true },
+  { id: 'autoroute', label: 'Sans autoroute', desc: 'Ni autoroute ni voie rapide', constraints: [BANNED('nature', '=', 'type_autoroutier')], resources: ['bdtopo-pgr'], maxRatio: 3 },
+  { id: 'court', label: 'Le plus court', desc: 'Moins de kilomètres, par les routes principales', optimization: 'shortest', constraints: [BANNED('importance', '>=', 4)], resources: ['bdtopo-pgr'], maxRatio: 1.5, shorter: true, fallback: true },
+  { id: 'bis-g', label: 'Itinéraire bis', desc: 'Un autre chemin', via: 1, resources: ['bdtopo-pgr'], maxRatio: 1.6, fallback: true },
+  { id: 'bis-d', label: 'Itinéraire bis', desc: 'Un autre chemin', via: -1, resources: ['bdtopo-pgr'], maxRatio: 1.6, fallback: true }
+];
+const SPUR_MAX_KM = 2;
+
+// Point de passage de l'itinéraire bis : milieu du trajet décalé perpendiculairement au départ → arrivée,
+// à gauche (side = 1) ou à droite (−1), de 20 % de la distance à vol d'oiseau (4 à 30 km).
+export function bisVia(route, side) {
+  const n = route.lat.length - 1;
+  const a = { lat: route.lat[0], lon: route.lon[0] }, b = { lat: route.lat[n], lon: route.lon[n] };
+  const m = pointAt(route, route.cum[n] / 2);
+  const d = Math.min(30, Math.max(4, hav(a.lat, a.lon, b.lat, b.lon) * 0.2));
+  return offsetPoint(m.lat, m.lon, (bearing(a.lat, a.lon, b.lat, b.lon) - 90 * side + 360) % 360, d);
+}
+
+// Verdict d'un candidat face aux itinéraires retenus (le plus rapide en tête) :
+// {ok, why: 'slow'|'longer'|'same'|'detour', same: indice de l'itinéraire retenu identique}.
+export function altVerdict(route, kept, kind) {
+  const base = kept[0];
+  if (kind.maxRatio && route.min > base.min * kind.maxRatio) return { ok: false, why: 'slow' };
+  if (kind.shorter && route.km > base.km * 0.99) return { ok: false, why: 'longer' };
+  for (let i = 0; i < kept.length; i++) if (sameAs(route, kept[i], kind)) return { ok: false, why: 'same', same: i };
+  return { ok: true };
+}
+
+/**
+ * Calcule les itinéraires alternatifs. `mainP` : promesse du plus rapide (tracé détaillé) ;
+ * `routeFn(points, {optimization, constraints, resources})` : calcul IGN (file 'alt').
+ * Les deux candidats principaux partent tout de suite (en parallèle du plus rapide), les secours seulement
+ * si besoin. `onUpdate(list)` après chaque candidat : [{kind, route?, ok, why?, same?, err?}].
+ * Au plus `max` itinéraires au total, le plus rapide compris.
+ */
+export async function alternatives(pts, mainP, routeFn, { max = 3, onUpdate = () => {} } = {}) {
+  const out = [];
+  const launch = (k, p) => routeFn(p, { optimization: k.optimization || 'fastest', constraints: k.constraints || null, resources: k.resources }).catch(e => e);
+  const early = new Map(ALT_KINDS.filter(k => !k.fallback).map(k => [k.id, launch(k, pts)]));
+  const main = await mainP;
+  const kept = [main];
+  for (const k of ALT_KINDS) {
+    if (kept.length >= max) break;
+    const via = k.via ? bisVia(main, k.via) : null;
+    let r = await (early.get(k.id) || launch(k, via ? [pts[0], via, pts[pts.length - 1]] : pts));
+    if (r?.name === 'AbortError') throw r;
+    if (!r?.lat) { out.push({ kind: k, ok: false, why: 'error', err: r }); onUpdate(out); continue; }
+    if (via) {
+      const sp = spurAt(r, via.lat, via.lon);
+      if (sp.km > SPUR_MAX_KM) { out.push({ kind: k, ok: false, why: 'detour' }); onUpdate(out); continue; }
+      r = cutSpur(r, sp);
+    }
+    const v = altVerdict(r, kept, k);
+    out.push({ kind: k, route: r, ...v });
+    if (v.ok) kept.push(r);
+    onUpdate(out);
+  }
+  return out;
+}
+
+// Routes principales d'un itinéraire (« par A77, N7 ») : numéros couvrant au moins 15 % du trajet, dans
+// l'ordre du trajet.
+export function mainRoads(route, max = 3) {
+  const km = new Map(), first = new Map();
+  route.steps.forEach((st, i) => {
+    const r = st.ref;
+    if (!r) return;
+    km.set(r, (km.get(r) || 0) + (st.km || 0));
+    if (!first.has(r)) first.set(r, i);
+  });
+  const tot = route.km || [...km.values()].reduce((a, b) => a + b, 0);
+  return [...km.entries()].filter(([, k]) => k >= tot * 0.15).sort((a, b) => b[1] - a[1]).slice(0, max)
+    .sort((a, b) => first.get(a[0]) - first.get(b[0])).map(([r]) => r);
 }
 
 export { stepAt, timeAt };

@@ -189,3 +189,64 @@ export function sections(route, pred) {
   }
   return out;
 }
+
+// ---------------------------------------------------------------------------
+// Itinéraires alternatifs : ressemblance de deux tracés, point décalé, aller-retour à retirer
+// ---------------------------------------------------------------------------
+
+// Part de la longueur de `a` à moins de `tolKm` du tracé `b` (échantillon tous les `stepKm`) : 1 = même
+// itinéraire, 0 = aucun tronçon commun. Les chaussées séparées d'une autoroute sont à ~15 m l'une de l'autre.
+export function overlapShare(a, b, tolKm = 0.15, stepKm = 0.25) {
+  const n = a.lat.length;
+  if (n < 2 || b.lat.length < 2) return 0;
+  routeIndex(b);
+  let tot = 0, ok = 0, acc = stepKm;
+  for (let k = 1; k < n; k++) {
+    acc += a.cum[k] - a.cum[k - 1];
+    if (acc < stepKm && k < n - 1) continue;
+    tot += acc;
+    if (project(b, a.lat[k], a.lon[k], tolKm)) ok += acc;
+    acc = 0;
+  }
+  return tot > 0 ? ok / tot : 0;
+}
+
+// Point à `km` km de (lat, lon) dans la direction `deg` (0 = nord, 90 = est).
+export function offsetPoint(lat, lon, deg, km) {
+  const r = deg * Math.PI / 180;
+  return { lat: lat + km * Math.cos(r) / KM_LAT, lon: lon + km * Math.sin(r) / (KM_LAT * Math.cos(lat * Math.PI / 180)) };
+}
+
+// Aller-retour par le même chemin autour du sommet le plus proche de (lat, lon) (point de passage accroché
+// à une impasse) : {k0, k1, km} (sommets k0 et k1 au même endroit), km = 0 sans aller-retour.
+export function spurAt(route, lat, lon, tolKm = 0.03) {
+  let k = 0, best = Infinity;
+  for (let i = 0; i < route.lat.length; i++) {
+    const d = hav(lat, lon, route.lat[i], route.lon[i]);
+    if (d < best) { best = d; k = i; }
+  }
+  let k0 = k, k1 = k;
+  const last = route.lat.length - 1;
+  while (k0 > 0 && k1 < last && hav(route.lat[k0 - 1], route.lon[k0 - 1], route.lat[k1 + 1], route.lon[k1 + 1]) < tolKm) { k0--; k1++; }
+  // Sommets non symétriques (aller et retour découpés différemment) : on avance du côté le plus court.
+  for (let moved = true; moved;) {
+    moved = false;
+    if (k1 < last && hav(route.lat[k0], route.lon[k0], route.lat[k1 + 1], route.lon[k1 + 1]) < tolKm) { k1++; moved = true; }
+    else if (k0 > 0 && hav(route.lat[k0 - 1], route.lon[k0 - 1], route.lat[k1], route.lon[k1]) < tolKm) { k0--; moved = true; }
+  }
+  return { k0, k1, km: route.cum[k1] - route.cum[k0] };
+}
+
+// Retire l'aller-retour [k0, k1] (sommets au même endroit) : nouveau trajet, distance et durée diminuées.
+export function cutSpur(route, { k0, k1 }) {
+  if (!(k1 > k0)) return route;
+  const dKm = route.cum[k1] - route.cum[k0], dMin = route.tm[k1] - route.tm[k0];
+  const pick = arr => arr.slice(0, k0 + 1).concat(arr.slice(k1 + 1));
+  const shift = (arr, d) => arr.slice(0, k0 + 1).concat(arr.slice(k1 + 1).map(v => v - d));
+  return {
+    ...route, idx: undefined, projCache: undefined,
+    lat: pick(route.lat), lon: pick(route.lon), cum: shift(route.cum, dKm), tm: shift(route.tm, dMin),
+    seg: route.seg.slice(0, k0).concat(route.seg.slice(k1)),
+    km: Math.max(0, route.km - dKm), min: Math.max(0, route.min - dMin), geoKm: route.geoKm - dKm
+  };
+}

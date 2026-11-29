@@ -11,6 +11,8 @@ const IGN_A = 'Photos aériennes &copy; <a href="https://geoservices.ign.fr/">IG
 // Géoplateforme IGN (données publiques, licence ouverte, sans clé) : orthophotographies.
 const IGN_URL = 'https://data.geopf.fr/wmts?SERVICE=WMTS&REQUEST=GetTile&VERSION=1.0.0&LAYER=ORTHOIMAGERY.ORTHOPHOTOS&STYLE=normal&TILEMATRIXSET=PM&TILEMATRIX={z}&TILEROW={y}&TILECOL={x}&FORMAT=image/jpeg';
 const PIN = { blue: '#2563eb', green: '#16a34a', orange: '#d97706', red: '#dc2626', grey: '#6b7280' };
+// Itinéraires 1, 2, 3 (trajet A → B) : teinte + numéro sur le tracé + trait plein (affiché) ou pointillé.
+const ALT_COL = ['#2563eb', '#7c3aed', '#0f766e'];
 const CLS_PIN = { cheap: 'green', mid: 'orange', dear: 'red' };
 
 function pinIcon(L, c, label) {
@@ -86,8 +88,9 @@ export function showMapNow(id) { forced[id] = location.hash; const r = requests[
 /**
  * markers : [{lat, lon, label, sub, id, cls ('cheap'|'mid'|'dear'|''), rank, price}]
  * opts    : {center: {lat, lon, label, radiusKm}, line: [[lat, lon]…] (trajet), ends: [{lat, lon, label}] (départ, arrivée),
- *            me: {lat, lon} (position suivie), key: identifiant du contenu fixe}
- * Même `key` qu'à l'appel précédent (trajet inchangé) : seuls les marqueurs et la position sont
+ *            me: {lat, lon} (position suivie), key: identifiant du contenu fixe,
+ *            lines: [{line, n, sel, label}] (plusieurs itinéraires, à la place de `line`), onLine(i) : itinéraire touché}
+ * Même `key` qu'à l'appel précédent (trajet inchangé) : seuls les marqueurs, les tracés et la position sont
  * remplacés, la vue (zoom, déplacement de l'utilisateur) est conservée.
  */
 export async function renderMap(id, markers, opts = {}) {
@@ -115,6 +118,14 @@ export async function renderMap(id, markers, opts = {}) {
     addMarkers(L, prev.markers, markers);
     prev.me?.remove(); prev.me = null;
     if (opts.me) prev.me = meMarker(L, opts.me).addTo(state.maps[id]);
+    prev.onLine = opts.onLine || null;
+    const lines = lineList(opts);
+    if (linesKey(lines) !== prev.linesKey) {
+      const grew = lines.length > prev.nLines;
+      drawLines(L, m0, prev, lines, id);
+      // Nouvel itinéraire arrivé : vue d'ensemble, sauf si une étape est examinée.
+      if (grew && !prev.focus && prev.lineBounds) { try { m0.fitBounds(prev.lineBounds, { padding: [24, 24] }); } catch { /* carte en cours de remplacement */ } }
+    }
     return;
   }
   destroyMap(id);
@@ -140,11 +151,10 @@ export async function renderMap(id, markers, opts = {}) {
   state.maps[id] = m;
   const bounds = [];
   const c = opts.center;
-  let circleBounds = null, lineBounds = null;
-  if (opts.line?.length > 1) {
-    const pl = L.polyline(opts.line, { color: PIN.blue, weight: 5, opacity: .7, interactive: false }).addTo(m);
-    lineBounds = pl.getBounds();
-  }
+  let circleBounds = null;
+  const ex = { key: opts.key || null, markers: null, me: null, lineBounds: null, focus: null, lines: null, linesKey: '', nLines: 0, onLine: opts.onLine || null };
+  drawLines(L, m, ex, lineList(opts), id);
+  const lineBounds = ex.lineBounds;
   (opts.ends || []).forEach((p, i) => {
     L.circleMarker([p.lat, p.lon], { radius: 8, color: '#fff', fillColor: i ? PIN.red : PIN.green, fillOpacity: 1, weight: 3 })
       .bindPopup(`<div class="pop-body"><b>${i ? 'Arrivée' : 'Départ'}</b><span class="pop-meta">${E(p.label || '')}</span></div>`).addTo(m);
@@ -160,7 +170,8 @@ export async function renderMap(id, markers, opts = {}) {
   }
   const group = L.layerGroup().addTo(m);
   bounds.push(...addMarkers(L, group, markers));
-  extras[id] = { key: opts.key || null, markers: group, me, lineBounds, focus: null };
+  Object.assign(ex, { markers: group, me });
+  extras[id] = ex;
   if (lineBounds) m.fitBounds(lineBounds, { padding: [24, 24] });
   else if (circleBounds) m.fitBounds(circleBounds, { padding: [12, 12] });
   else if (bounds.length > 1) m.fitBounds(bounds, { padding: [28, 28], maxZoom: 14 });
@@ -170,6 +181,34 @@ export async function renderMap(id, markers, opts = {}) {
   requestAnimationFrame(() => state.maps[id] === m && m.invalidateSize());
   setTimeout(() => state.maps[id] === m && m.invalidateSize(), 200);
   if (pendingFocus[id] !== undefined) { const f = pendingFocus[id]; delete pendingFocus[id]; mapFocus(id, f); }
+}
+
+// Tracés : liste normalisée, clé de contenu, dessin (non affichés d'abord, l'affiché par-dessus).
+const lineList = opts => (opts.lines?.length ? opts.lines.filter(l => l.line?.length > 1) : opts.line?.length > 1 ? [{ line: opts.line, n: 1, sel: true }] : []);
+const linesKey = lines => lines.map(l => `${l.n}:${l.sel ? 1 : 0}:${l.line.length}:${l.line[0]}:${l.line[l.line.length - 1]}`).join('|');
+// Ajout direct à la carte (pas de calque intermédiaire) : sur une carte neuve, sans vue encore, le moteur de
+// rendu SVG doit être enregistré par le premier tracé, avant tout autre ajout (sinon Leaflet dessine le
+// tracé avant d'avoir initialisé son cadre : « reading 'min' » et tracé absent).
+function drawLines(L, m, ex, lines, id) {
+  (ex.lines || []).forEach(l => l.remove());
+  const g = [], add = layer => { g.push(layer.addTo(m)); return layer; };
+  const multi = lines.length > 1;
+  let bounds = null;
+  for (const l of [...lines].sort((a, b) => Number(a.sel) - Number(b.sel))) {
+    const col = multi ? ALT_COL[(l.n - 1) % ALT_COL.length] : PIN.blue;
+    const pl = add(L.polyline(l.line, { color: col, weight: l.sel ? 5 : 4, opacity: l.sel ? .75 : .55, dashArray: l.sel ? null : '7 9', interactive: false }));
+    bounds = bounds ? bounds.extend(pl.getBounds()) : pl.getBounds();
+    if (!multi) continue;
+    // Numéro de l'itinéraire au milieu du tracé ; un tracé non affiché se choisit en le touchant.
+    const mid = l.line[Math.floor(l.line.length / 2)];
+    add(L.marker(mid, { icon: L.divIcon({ className: 'mk-wrap', html: `<span class="mk-alt mk-alt-${l.n}${l.sel ? ' is-sel' : ''}">${l.n}</span>`, iconSize: [0, 0], iconAnchor: [0, 0] }), title: `Itinéraire ${l.n}${l.label ? ` : ${l.label}` : ''}`, keyboard: false, zIndexOffset: 50000 })
+      .on('click', () => extras[id]?.onLine?.(l.n - 1)));
+    if (!l.sel) add(L.polyline(l.line, { color: col, weight: 18, opacity: 0, interactive: true }).on('click', () => extras[id]?.onLine?.(l.n - 1)));
+  }
+  ex.lines = g;
+  ex.linesKey = linesKey(lines);
+  ex.nLines = lines.length;
+  ex.lineBounds = bounds;
 }
 
 const meMarker = (L, p) => L.circleMarker([p.lat, p.lon], { radius: 7, color: '#fff', fillColor: PIN.blue, fillOpacity: 1, weight: 3 }).bindPopup('<div class="pop-body"><b>Vous êtes ici</b></div>');

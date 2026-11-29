@@ -44,6 +44,13 @@
   --fuel-e85: #ee7fac;
   --fuel-gplc: #008a17;
 
+  /* Itinéraires 1, 2, 3 d'un trajet : mêmes teintes que leurs tracés sur la carte (map.js ALT_COL),
+     identiques en clair et en sombre (texte blanc lisible : contraste >= 5). Toujours accompagnées du
+     numéro de l'itinéraire, jamais seules. */
+  --alt-1: #2563eb;
+  --alt-2: #7c3aed;
+  --alt-3: #0f766e;
+
   /* Décor des illustrations de la visite guidée (plan, autoroute) */
   --ob-land: #e7ebf0;
   --ob-road: #ffffff;

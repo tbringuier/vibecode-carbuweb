@@ -215,3 +215,28 @@
 
 /* Station considérée mais au-delà du détour maximum (trajets) */
 .mk-dot.mk-far { left: -4px; top: -4px; width: 8px; height: 8px; border-width: 1px; background: #94a3b8; opacity: .75; box-shadow: none; }
+
+/* Numéro d'itinéraire posé au milieu de son tracé (trajet A → B) : toucher un tracé l'affiche */
+.mk-alt {
+  position: absolute;
+  left: -12px;
+  top: -12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  border: 2px solid #fff;
+  border-radius: var(--rr);
+  background: var(--alt-1);
+  color: #fff;
+  font: 800 .8125rem/1 var(--font);
+  box-shadow: 0 1px 4px rgb(0 0 0 / .35);
+  cursor: pointer;
+  opacity: .8;
+}
+.mk-alt-2 { background: var(--alt-2); }
+.mk-alt-3 { background: var(--alt-3); }
+.mk-alt.is-sel { opacity: 1; outline: 2px solid var(--alt-1); outline-offset: 1px; }
+.mk-alt-2.is-sel { outline-color: var(--alt-2); }
+.mk-alt-3.is-sel { outline-color: var(--alt-3); }
